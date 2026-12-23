@@ -30,12 +30,19 @@ jobs:
       - name: Check line endings (LF)
         shell: bash
         run: |
-          bad=$(git ls-files --eol \
-            | grep -E '(i|w)/(crlf|mixed)' \
-            | grep -vE '\.(bat|cmd)$' \
-            | awk -F'\t' '$2 !~ /^"?(data|tests\/fixtures|tools)\//' || true)
-          if [ -n "$bad" ]; then
-            echo "CRLF/mixed files found:"; echo "$bad"; exit 1
+          set -euo pipefail
+          if ! eol=$(git ls-files --eol); then
+            echo "git ls-files --eol failed"; exit 1
+          fi
+          bad=$(printf '%s\n' "${eol}" | awk -F'\t' '
+            $2 ~ /^"?(data|tests\/fixtures|tools)\// { next }
+            $2 ~ /\.(bat|cmd)"?$/ { next }
+            $1 ~ /(i|w)\/(crlf|mixed)([[:space:]]|$)/ { print $0 }
+          ')
+          if [ -n "${bad}" ]; then
+            echo "CRLF/mixed files found:"
+            printf '%s\n' "${bad}"
+            exit 1
           fi
       # Автотесты релизных скриптов (Linux: python3 + bash): platforms.py (matrix/names,
       # негативы bundles.json) и release-state.sh + политики prepare/cleanup (mock gh).
@@ -135,8 +142,15 @@ jobs:
               )
           print(f"release bundles verified: {len(expected)}")
           PY
-          if git grep -nE '\.epfb|EPFB' -- . ':!.github/workflows/ci.yml'; then
-            echo "unexpected EPFB reference"; exit 1
+          if grep_out=$(git grep -nE '\.epfb|EPFB' -- . ':!.github/workflows/ci.yml'); then
+            echo "unexpected EPFB reference:"
+            printf '%s\n' "${grep_out}"
+            exit 1
+          else
+            grep_rc=$?
+          fi
+          if [ "${grep_rc}" -ne 1 ]; then
+            echo "git grep failed (rc=${grep_rc})"; exit 1
           fi
           git diff --exit-code
 
