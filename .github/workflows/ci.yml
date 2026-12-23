@@ -37,6 +37,15 @@ jobs:
           if [ -n "$bad" ]; then
             echo "CRLF/mixed files found:"; echo "$bad"; exit 1
           fi
+      # Автотесты релизных скриптов (Linux: python3 + bash): platforms.py (matrix/names,
+      # негативы bundles.json) и release-state.sh + политики prepare/cleanup (mock gh).
+      - name: Test release scripts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/test_platforms.py
+          bash .github/scripts/test_release_state.sh
       # Rust stable ставим сами через rustup (он есть на GitHub-hosted образах):
       # сторонняя action не нужна — нечему устаревать и нечего исключать из Dependabot.
       # Микро-ретраи: rustup ходит на сервер релизов, транзиентные сбои загрузки бывают.

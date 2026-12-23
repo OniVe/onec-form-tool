@@ -340,9 +340,16 @@ pull request и вручную (`workflow_dispatch`). Job `test` (Windows и Lin
 `tests/fixtures/**`, `tools/**` и `*.bat`/`*.cmd` исключены), запускает
 `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
 `cargo test --locked` и `cargo build --release --locked`. На Linux дополнительно
-шаг «Verify release bundles and manifest» собирает `bundle-build --range` и
+шаг «Test release scripts» гоняет автотесты релизных скриптов
+(`python3 .github/scripts/test_platforms.py` и
+`bash .github/scripts/test_release_state.sh` с mock `gh`), а шаг
+«Verify release bundles and manifest» собирает `bundle-build --range` и
 `--only-85` во временный каталог, сверяет байты, sha256 и размер с
 `profiles/*.v8fb` и `bundles.json` и проверяет чистоту `git diff`.
+
+Job `msrv` (ubuntu-latest) ставит Rust 1.89.0 и проверяет заявленный в
+`Cargo.toml` MSRV командой `cargo check --locked --all-targets`; job входит в
+`needs` job `release`, поэтому релиз не публикуется при нарушении MSRV.
 
 Список платформ — единый источник `.github/platforms.json` (7 платформ); из него
 `job platforms` строит матрицу сборки. `build-matrix` собирает все платформы на
@@ -355,7 +362,10 @@ push в `main`/`master` и `workflow_dispatch` (не на PR и не на тег
 `python3 .github/scripts/platforms.py names <версия>` и sha256 каждого файла
 (`release-state.sh` различает `missing` / `ok <draft> <names>` / `error`),
 создаёт черновик, подписывает файлы GitHub-аттестациями и публикует релиз только
-целиком; при сбое или отмене неполный черновик удаляется.
+целиком. Полный опубликованный релиз — no-op; неполный черновик пересоздаётся;
+опубликованный релиз с другим набором ассетов не пересоздаётся (fail-closed:
+для изменения состава нужен новый тег/версия). При сбое или отмене удаляется
+только черновик; опубликованный релиз не удаляется никогда.
 
 Локальная проверка без GitHub:
 
@@ -366,5 +376,7 @@ cargo test --offline -j 1
 cargo build --release --offline --locked
 python3 .github/scripts/platforms.py matrix
 python3 .github/scripts/platforms.py names 0.1.0
+python3 .github/scripts/test_platforms.py
+bash .github/scripts/test_release_state.sh
 bash -n .github/scripts/release-state.sh
 ```
