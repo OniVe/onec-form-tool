@@ -33,11 +33,18 @@ bundle > ONEC_FORM_BUNDLE > EPF_TOOL_BUNDLE); platform выбирает проф
 профиль по умолчанию. Ручной режим сеть не использует; bundle_url/cache_dir/offline/refresh запрещены.
   * селекторы профиля в обоих режимах: format (4/49, 4/50, 4/59), xml (2.13–2.16, 2.20, 2.22), compat.
   * output по умолчанию build/<Имя>.epf; config — каталог конфигурации для DynamicList/ссылок.
+  * output не должен совпадать с исходником, файлом бандла или файлом config и находиться \
+внутри каталога config или каталога кэша авто-режима (bundles.json, .source, .v8fb) — \
+ошибка до записи (isError=true).
 - platforms — справка о поддержке платформ, бандлах, форматах, XML-схемах, непокрытых версиях, \
 умолчаниях bundle_url/кэша и режимах.
 - inspect_bundle — сводка локального .v8fb: bundle_id, platform_range, sha256 payload, число overlays и \
 секций, список resolved-профилей, включая эффективные overlay-варианты <base>+<overlay> \
 (id, platform, format, xml_schema, compat, active overlays, layout).
+inspect_bundle и build выполняются в spawn_blocking с семафорами (build — 1, inspect_bundle — 1), \
+поэтому долгие операции не блокируют runtime; отмена запроса (notifications/cancelled) до старта \
+build отменяет его, уже запущенная синхронная сборка не прерывается (результат при отмене не \
+считается успешным); EOF stdin завершает сервер после завершения текущей blocking-операции.
 
 Внимание: параметры путей (source, bundle, output, config, cache_dir) — локальные пути процесса сервера; \
 относительные пути разрешаются от его рабочего каталога. Авто-режим (target) может обращаться к сети \
@@ -62,16 +69,37 @@ impl OnecFormToolServer {
         &self,
         name: &str,
         args: Map<String, Value>,
+        context: &RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         match name {
             "build" => {
-                let _permit = build_semaphore().acquire().await.map_err(|error| {
-                    McpError::internal_error(format!("build: семафор сборки закрыт: {error}"), None)
-                })?;
+                if context.ct.is_cancelled() {
+                    return Ok(error_result(
+                        "build отменён клиентом до начала выполнения (notifications/cancelled)",
+                    ));
+                }
+                let _permit = tokio::select! {
+                    result = build_semaphore().acquire() => result.map_err(|error| {
+                        McpError::internal_error(
+                            format!("build: семафор сборки закрыт: {error}"),
+                            None,
+                        )
+                    })?,
+                    _ = context.ct.cancelled() => {
+                        return Ok(error_result(
+                            "build отменён клиентом до начала выполнения (ожидание очереди семафора)",
+                        ));
+                    }
+                };
                 let outcome = match tokio::task::spawn_blocking(move || run_build(args)).await {
                     Ok(outcome) => outcome,
                     Err(error) => Err(format!("build: сбой выполнения сборки: {error}")),
                 };
+                if context.ct.is_cancelled() {
+                    return Ok(error_result(
+                        "build отменён клиентом во время выполнения: результат не считается успешным (output мог быть записан до отмены)",
+                    ));
+                }
                 Ok(match outcome {
                     Ok(value) => json_result(&value),
                     Err(message) => error_result(message),
@@ -81,10 +109,23 @@ impl OnecFormToolServer {
                 Ok(value) => json_result(&value),
                 Err(message) => error_result(message),
             }),
-            "inspect_bundle" => Ok(match run_inspect_bundle(args) {
-                Ok(value) => json_result(&value),
-                Err(message) => error_result(message),
-            }),
+            "inspect_bundle" => {
+                let _permit = inspect_semaphore().acquire().await.map_err(|error| {
+                    McpError::internal_error(
+                        format!("inspect_bundle: семафор закрыт: {error}"),
+                        None,
+                    )
+                })?;
+                let outcome =
+                    match tokio::task::spawn_blocking(move || run_inspect_bundle(args)).await {
+                        Ok(outcome) => outcome,
+                        Err(error) => Err(format!("inspect_bundle: сбой выполнения: {error}")),
+                    };
+                Ok(match outcome {
+                    Ok(value) => json_result(&value),
+                    Err(message) => error_result(message),
+                })
+            }
             other => Err(McpError::invalid_params(
                 format!("Неизвестный инструмент (unknown tool): {other}"),
                 None,
@@ -96,6 +137,11 @@ impl OnecFormToolServer {
 fn build_semaphore() -> &'static tokio::sync::Semaphore {
     static BUILD_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     BUILD_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(1))
+}
+
+fn inspect_semaphore() -> &'static tokio::sync::Semaphore {
+    static INSPECT_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    INSPECT_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(1))
 }
 
 impl ServerHandler for OnecFormToolServer {
@@ -116,10 +162,10 @@ impl ServerHandler for OnecFormToolServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = request.arguments.unwrap_or_default();
-        Ok(self.dispatch(&request.name, args).await?.into())
+        Ok(self.dispatch(&request.name, args, &context).await?.into())
     }
 }
 
@@ -220,7 +266,7 @@ bytes, bundle и profile (id, platform, format, xml_schema, compat, overlays, la
         },
         "output": {
             "type": "string",
-            "description": "Путь результата; по умолчанию build/<Имя>.epf."
+            "description": "Путь результата; по умолчанию build/<Имя>.epf. Не должен совпадать с исходником, бандлом или файлом config и находиться внутри каталога config или каталога кэша авто-режима."
         },
         "config": {
             "type": "string",

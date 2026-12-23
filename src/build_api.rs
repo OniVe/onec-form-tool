@@ -195,14 +195,23 @@ pub fn execute(request: &BuildRequest) -> Result<BuildResult, BuildError> {
         )));
     }
     if let Some(config_raw) = request.config.as_deref() {
-        let config_path = Path::new(config_raw);
-        if !config_raw.trim().is_empty() && !config_path.is_dir() && same_path(&output, config_path)
-        {
-            return Err(BuildError::failure(format!(
-                "output '{}' совпадает с файлом конфигурации '{}': перезапись запрещена",
-                output.display(),
-                config_path.display()
-            )));
+        if !config_raw.trim().is_empty() {
+            let config_path = Path::new(config_raw);
+            if config_path.is_dir() {
+                if same_or_inside_path(&output, config_path) {
+                    return Err(BuildError::failure(format!(
+                        "output '{}' находится внутри каталога конфигурации '{}': запись результата в каталог --config запрещена",
+                        output.display(),
+                        config_path.display()
+                    )));
+                }
+            } else if same_path(&output, config_path) {
+                return Err(BuildError::failure(format!(
+                    "output '{}' совпадает с файлом конфигурации '{}': перезапись запрещена",
+                    output.display(),
+                    config_path.display()
+                )));
+            }
         }
     }
 
@@ -217,6 +226,13 @@ pub fn execute(request: &BuildRequest) -> Result<BuildResult, BuildError> {
             }
             None => auto_bundle::default_cache_dir().map_err(BuildError::failure)?,
         };
+        if same_or_inside_path(&output, &cache_dir) {
+            return Err(BuildError::failure(format!(
+                "output '{}' находится внутри каталога кэша авто-режима '{}' (или совпадает с ним): запись результата в кэш запрещена (там хранятся bundles.json, .source и .v8fb)",
+                output.display(),
+                cache_dir.display()
+            )));
+        }
         let (bundle_url, bundle_url_explicit) = match &request.bundle_url {
             Some(raw) => {
                 let trimmed = raw.trim();
@@ -371,7 +387,7 @@ fn normalize_path_for_compare(path: &Path) -> PathBuf {
 }
 
 /// Сравнение путей с канонизацией/лексической нормализацией и
-/// регистронезависимостью Windows (output vs source/bundle/config).
+/// регистронезависимостью Windows (output vs source/bundle/config/кэш).
 fn same_path(a: &Path, b: &Path) -> bool {
     let na = auto_bundle::strip_verbatim_prefix(&normalize_path_for_compare(a).to_string_lossy());
     let nb = auto_bundle::strip_verbatim_prefix(&normalize_path_for_compare(b).to_string_lossy());
@@ -386,6 +402,33 @@ fn same_path(a: &Path, b: &Path) -> bool {
     {
         false
     }
+}
+
+/// Нормализованная строка пути для сравнения вложенности: канонизация или
+/// лексическая нормализация, без verbatim-префикса Windows, без хвостового
+/// разделителя, регистронезависимо на Windows.
+fn normalized_compare_path(path: &Path) -> String {
+    let normalized = normalize_path_for_compare(path);
+    let mut text = auto_bundle::strip_verbatim_prefix(&normalized.to_string_lossy());
+    #[cfg(windows)]
+    {
+        text = text.to_lowercase();
+    }
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        text
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// `child` равен `dir` или находится внутри `dir` (нормализованные пути,
+/// Windows case-insensitive). Сравнение компонентное, поэтому соседний
+/// каталог `cache2` не считается лежащим внутри `cache`.
+fn same_or_inside_path(child: &Path, dir: &Path) -> bool {
+    let child = normalized_compare_path(child);
+    let dir = normalized_compare_path(dir);
+    Path::new(&child).starts_with(Path::new(&dir))
 }
 
 #[cfg(test)]
@@ -414,6 +457,56 @@ mod tests {
         assert!(!same_path(&source, &dir.join("Other.xml")));
         #[cfg(windows)]
         assert!(same_path(&source, &dir.join("SOURCE.XML")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn same_or_inside_path_is_component_wise_and_canonical() {
+        let dir = std::env::temp_dir().join(format!(
+            "onec-form-tool-inside-path-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let nested = cache.join("bundles.json");
+        assert!(same_or_inside_path(&nested, &cache));
+        assert!(same_or_inside_path(&cache, &cache));
+        assert!(same_or_inside_path(
+            &cache.join("out").join("x.epf"),
+            &cache
+        ));
+        assert!(same_or_inside_path(
+            &dir.join("cache").join("missing").join("..").join("x.epf"),
+            &cache
+        ));
+        // Сосед с общим строковым префиксом — не внутри.
+        assert!(!same_or_inside_path(
+            &dir.join("cache2").join("x.epf"),
+            &cache
+        ));
+        assert!(!same_or_inside_path(&dir.join("other.epf"), &cache));
+        // Несуществующий каталог кэша: лексическая нормализация.
+        let future = dir.join("future-cache");
+        assert!(same_or_inside_path(&future.join("x.epf"), &future));
+        assert!(!same_or_inside_path(
+            &dir.join("future-cache2").join("x.epf"),
+            &future
+        ));
+        #[cfg(windows)]
+        {
+            assert!(same_or_inside_path(
+                &dir.join("CACHE").join("BUNDLES.JSON"),
+                &cache
+            ));
+            assert!(same_or_inside_path(
+                &cache.join("X.epf"),
+                &dir.join("CACHE")
+            ));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

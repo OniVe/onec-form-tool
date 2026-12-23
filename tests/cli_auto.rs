@@ -2576,3 +2576,197 @@ fn sha256_and_platform_version_helpers_have_exact_values() {
         assert!(bundle::validate_platform_version(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn output_cannot_overwrite_cache_or_config_directory() {
+    let dir = temp_dir("protect-output");
+    let publish = dir.join("publish");
+    publish_dir(&publish);
+    let cache = dir.join("cache");
+    let source = fixture("Oracle449Nested.xml");
+    let source_s = source.to_string_lossy().into_owned();
+    let publish_s = publish.to_string_lossy().into_owned();
+    let cache_s = cache.to_string_lossy().into_owned();
+
+    // Обычный output вне кэша/конфига работает и наполняет кэш.
+    let out_ok = dir.join("build").join("out.epf");
+    let out_ok_s = out_ok.to_string_lossy().into_owned();
+    let out = tool(
+        &[
+            "build",
+            &source_s,
+            "--target",
+            "8.3.23",
+            "--bundle-url",
+            &publish_s,
+            "--cache-dir",
+            &cache_s,
+            "-o",
+            &out_ok_s,
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
+    assert_eq!(epf_version_code(&out_ok), "{80323,0}");
+
+    let manifest_path = cache.join(MANIFEST_FILE);
+    let manifest_before = std::fs::read(&manifest_path).unwrap();
+    let source_file = cache.join(SOURCE_FILE);
+    let source_before = std::fs::read(&source_file).unwrap();
+    let bundle_name = "platform-range-8.3.20-8.3.27.v8fb";
+    let bundle_before = std::fs::read(cache.join(bundle_name)).unwrap();
+
+    // output == cache/bundles.json: ошибка до записи, кэш цел.
+    let out = tool(
+        &[
+            "build",
+            &source_s,
+            "--target",
+            "8.3.23",
+            "--bundle-url",
+            &publish_s,
+            "--cache-dir",
+            &cache_s,
+            "-o",
+            manifest_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    let err = stderr_text(&out);
+    assert!(
+        err.contains("каталога кэша") && err.contains("запрещена"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), manifest_before);
+    assert_eq!(std::fs::read(&source_file).unwrap(), source_before);
+    assert_eq!(
+        std::fs::read(cache.join(bundle_name)).unwrap(),
+        bundle_before
+    );
+
+    // Политика: любой output внутри cache_dir запрещён.
+    let cache_out = cache.join("out.epf");
+    let out = tool(
+        &[
+            "build",
+            &source_s,
+            "--target",
+            "8.3.23",
+            "--bundle-url",
+            &publish_s,
+            "--cache-dir",
+            &cache_s,
+            "-o",
+            cache_out.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    assert!(
+        stderr_text(&out).contains("каталога кэша"),
+        "{}",
+        stderr_text(&out)
+    );
+    assert!(!cache_out.exists());
+
+    // После отказов кэш по-прежнему пригоден для offline-сборки.
+    let out_offline = dir.join("offline.epf");
+    let out = tool(
+        &[
+            "build",
+            &source_s,
+            "--target",
+            "8.3.23",
+            "--cache-dir",
+            &cache_s,
+            "--offline",
+            "-o",
+            out_offline.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
+    assert_eq!(epf_version_code(&out_offline), "{80323,0}");
+
+    // --config <каталог>: output на существующий файл и внутрь каталога запрещён.
+    let cfg = dir.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let cfg_file = cfg.join("existing.dat");
+    std::fs::write(&cfg_file, b"CFG-SENTINEL").unwrap();
+    let bundle = release("platform-range-8.3.20-8.3.27.v8fb");
+    let bundle_s = bundle.to_string_lossy().into_owned();
+    let cfg_s = cfg.to_string_lossy().into_owned();
+    let out = tool(
+        &[
+            "build",
+            &source_s,
+            "--bundle",
+            &bundle_s,
+            "--platform",
+            "8.3.23",
+            "--config",
+            &cfg_s,
+            "-o",
+            cfg_file.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    let err = stderr_text(&out);
+    assert!(
+        err.contains("каталога конфигурации") && err.contains("запрещена"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&cfg_file).unwrap(), b"CFG-SENTINEL");
+
+    let cfg_out = cfg.join("new.epf");
+    let out = tool(
+        &[
+            "build",
+            &source_s,
+            "--bundle",
+            &bundle_s,
+            "--platform",
+            "8.3.23",
+            "--config",
+            &cfg_s,
+            "-o",
+            cfg_out.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    assert!(stderr_text(&out).contains("каталога конфигурации"));
+    assert!(!cfg_out.exists());
+
+    // Контроль: соседний каталог с общим строковым префиксом — не config-каталог.
+    let sibling_out = dir.join("config-out").join("ok.epf");
+    let out = tool(
+        &[
+            "build",
+            &source_s,
+            "--bundle",
+            &bundle_s,
+            "--platform",
+            "8.3.23",
+            "--config",
+            &cfg_s,
+            "-o",
+            sibling_out.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
+    assert_eq!(epf_version_code(&sibling_out), "{80323,0}");
+
+    // help описывает ограничение -o/--output.
+    let help = tool(&["--help"], &[]);
+    let help_text = stderr_text(&help);
+    assert!(
+        help_text.contains("каталога --config") && help_text.contains("каталога кэша авто-режима"),
+        "{help_text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

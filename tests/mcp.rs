@@ -1521,3 +1521,295 @@ fn concurrent_builds_are_serialized_and_keep_outputs_valid() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn output_into_cache_or_config_directory_is_tool_error() {
+    let dir = temp_dir("protect-output");
+    let publish = dir.join("publish");
+    std::fs::create_dir_all(&publish).unwrap();
+    std::fs::copy(root().join("bundles.json"), publish.join("bundles.json")).unwrap();
+    std::fs::copy(
+        release("platform-range-8.3.20-8.3.27.v8fb"),
+        publish.join("platform-range-8.3.20-8.3.27.v8fb"),
+    )
+    .unwrap();
+    std::fs::copy(
+        release("platform-8.5.4.v8fb"),
+        publish.join("platform-8.5.4.v8fb"),
+    )
+    .unwrap();
+    let cache = dir.join("cache");
+    let source = fixture("Oracle449Nested.xml");
+    let mut client = McpClient::start();
+
+    // Обычный output вне кэша/конфига работает и наполняет кэш.
+    let ok_out = dir.join("build").join("normal.epf");
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": source.to_string_lossy(),
+            "target": "8.3.23",
+            "bundle_url": publish.to_string_lossy(),
+            "cache_dir": cache.to_string_lossy(),
+            "output": ok_out.to_string_lossy(),
+        }),
+    );
+    let value = success_json(&result);
+    assert_eq!(value["ok"], true);
+    assert_eq!(epf_version_code(&ok_out), "{80323,0}");
+
+    let manifest_path = cache.join("bundles.json");
+    let manifest_before = std::fs::read(&manifest_path).unwrap();
+    let bundle_name = "platform-range-8.3.20-8.3.27.v8fb";
+    let bundle_before = std::fs::read(cache.join(bundle_name)).unwrap();
+
+    // output == cache/bundles.json → isError, кэш цел.
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": source.to_string_lossy(),
+            "target": "8.3.23",
+            "bundle_url": publish.to_string_lossy(),
+            "cache_dir": cache.to_string_lossy(),
+            "output": manifest_path.to_string_lossy(),
+        }),
+    );
+    assert_tool_error(&result, &["каталога кэша", "запрещена"]);
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), manifest_before);
+    assert_eq!(
+        std::fs::read(cache.join(bundle_name)).unwrap(),
+        bundle_before
+    );
+
+    // Политика: любой output внутри cache_dir запрещён.
+    let cache_out = cache.join("out.epf");
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": source.to_string_lossy(),
+            "target": "8.3.23",
+            "bundle_url": publish.to_string_lossy(),
+            "cache_dir": cache.to_string_lossy(),
+            "output": cache_out.to_string_lossy(),
+        }),
+    );
+    assert_tool_error(&result, &["каталога кэша"]);
+    assert!(!cache_out.exists());
+
+    // Offline после отказов работает: манифест/бандл целы.
+    let offline_out = dir.join("offline.epf");
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": source.to_string_lossy(),
+            "target": "8.3.23",
+            "cache_dir": cache.to_string_lossy(),
+            "offline": true,
+            "output": offline_out.to_string_lossy(),
+        }),
+    );
+    let value = success_json(&result);
+    assert_eq!(value["ok"], true);
+
+    // --config <каталог>: output на существующий файл/внутрь → isError, файл цел.
+    let cfg = dir.join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let cfg_file = cfg.join("existing.dat");
+    std::fs::write(&cfg_file, b"CFG-SENTINEL").unwrap();
+    let bundle = release("platform-range-8.3.20-8.3.27.v8fb");
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": source.to_string_lossy(),
+            "bundle": bundle.to_string_lossy(),
+            "platform": "8.3.23",
+            "config": cfg.to_string_lossy(),
+            "output": cfg_file.to_string_lossy(),
+        }),
+    );
+    assert_tool_error(&result, &["каталога конфигурации", "запрещена"]);
+    assert_eq!(std::fs::read(&cfg_file).unwrap(), b"CFG-SENTINEL");
+
+    let cfg_out = cfg.join("new.epf");
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": source.to_string_lossy(),
+            "bundle": bundle.to_string_lossy(),
+            "platform": "8.3.23",
+            "config": cfg.to_string_lossy(),
+            "output": cfg_out.to_string_lossy(),
+        }),
+    );
+    assert_tool_error(&result, &["каталога конфигурации"]);
+    assert!(!cfg_out.exists());
+
+    // Контроль: соседний каталог с общим строковым префиксом — не config-каталог.
+    let sibling_out = dir.join("config-sibling").join("ok.epf");
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": source.to_string_lossy(),
+            "bundle": bundle.to_string_lossy(),
+            "platform": "8.3.23",
+            "config": cfg.to_string_lossy(),
+            "output": sibling_out.to_string_lossy(),
+        }),
+    );
+    let value = success_json(&result);
+    assert_eq!(value["ok"], true);
+    assert_eq!(epf_version_code(&sibling_out), "{80323,0}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_inspect_bundle_calls_are_correct_and_ping_responsive() {
+    let mut client = McpClient::start();
+    let range = release("platform-range-8.3.20-8.3.27.v8fb");
+    let b85 = release("platform-8.5.4.v8fb");
+    let cases = [
+        (range.clone(), "platform-range-8.3.20-8.3.28", 5usize),
+        (b85.clone(), "platform-8.5.4", 1usize),
+        (range.clone(), "platform-range-8.3.20-8.3.28", 5usize),
+        (b85.clone(), "platform-8.5.4", 1usize),
+    ];
+    let mut ids = Vec::new();
+    for (path, expected_id, expected_profiles) in &cases {
+        let id = client.send_request(
+            "tools/call",
+            json!({
+                "name": "inspect_bundle",
+                "arguments": { "bundle": path.to_string_lossy() }
+            }),
+        );
+        ids.push((id, *expected_id, *expected_profiles));
+    }
+    let ping_id = client.send_request("ping", json!({}));
+    let ping = client.wait_for(ping_id);
+    assert!(ping.get("result").is_some(), "ping не ответил: {ping}");
+
+    for (id, expected_id, expected_profiles) in ids {
+        let response = client.wait_for(id);
+        let value = success_json(&response["result"].clone());
+        assert_eq!(value["ok"], true, "{expected_id}: {response}");
+        assert_eq!(value["bundle_id"], expected_id);
+        let profiles = value["profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), expected_profiles, "{expected_id}");
+        let payload_sha = value["payload_sha256"].as_str().unwrap();
+        assert_eq!(payload_sha.len(), 64, "{expected_id}");
+        assert!(payload_sha.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}
+
+#[test]
+fn cancelled_queued_build_does_not_start_and_ping_stays_responsive() {
+    let manifest_bytes = std::fs::read(root().join("bundles.json")).unwrap();
+    let bundle_bytes = std::fs::read(release("platform-range-8.3.20-8.3.27.v8fb")).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() > 64 * 1024 {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let text = String::from_utf8_lossy(&buf);
+            let path = text
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            let (status, payload) = if path.ends_with("bundles.json") {
+                thread::sleep(Duration::from_millis(800));
+                ("200 OK", manifest_bytes.clone())
+            } else if path.ends_with(".v8fb") {
+                ("200 OK", bundle_bytes.clone())
+            } else {
+                ("404 Not Found", b"not found".to_vec())
+            };
+            let header = format!(
+                "HTTP/1.0 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&payload);
+            let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+            let mut sink = [0u8; 1024];
+            while matches!(stream.read(&mut sink), Ok(n) if n > 0) {}
+        }
+    });
+
+    let dir = temp_dir("cancel");
+    let out1 = dir.join("first.epf");
+    let out2 = dir.join("cancelled.epf");
+    let source = fixture("Oracle449Nested.xml");
+    let mut client = McpClient::start();
+    let slow_id = client.send_request(
+        "tools/call",
+        json!({
+            "name": "build",
+            "arguments": {
+                "source": source.to_string_lossy(),
+                "target": "8.3.23",
+                "bundle_url": format!("http://{addr}"),
+                "cache_dir": dir.join("cache").to_string_lossy(),
+                "output": out1.to_string_lossy(),
+            }
+        }),
+    );
+    // Даём первой сборке взять семафор и уйти в сетевой запрос к серверу.
+    thread::sleep(Duration::from_millis(200));
+    let cancelled_id = client.send_request(
+        "tools/call",
+        json!({
+            "name": "build",
+            "arguments": {
+                "source": source.to_string_lossy(),
+                "bundle": release("platform-range-8.3.20-8.3.27.v8fb").to_string_lossy(),
+                "platform": "8.3.23",
+                "output": out2.to_string_lossy(),
+            }
+        }),
+    );
+    thread::sleep(Duration::from_millis(100));
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": cancelled_id, "reason": "test cancel queued build" }
+    }));
+
+    // ping отвечает, пока первая сборка ждёт сеть и вторая стоит в очереди.
+    let ping_id = client.send_request("ping", json!({}));
+    let ping = client.wait_for(ping_id);
+    assert!(ping.get("result").is_some(), "ping не ответил: {ping}");
+
+    let slow = client.wait_for(slow_id);
+    let slow_value = success_json(&slow["result"].clone());
+    assert_eq!(slow_value["ok"], true);
+    assert_eq!(epf_version_code(&out1), "{80323,0}");
+
+    // Если бы отмена игнорировалась, вторая сборка стартовала бы сразу после
+    // первой и успела бы записать output за это время.
+    thread::sleep(Duration::from_millis(1500));
+    assert!(
+        !out2.exists(),
+        "отменённая в очереди сборка не должна была запускаться и писать output"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -3,7 +3,8 @@
 //! Бандл содержит один или несколько профилей платформы (например,
 //! `8.3.20` / форма `4/49`), предкомпилированные шаблоны в виде AST `Node`
 //! и таблицы свойств/кодеков. В процессе бандл кэшируется по каноническому
-//! пути и отпечатку файла (длина + mtime); при замене файла перечитывается.
+//! пути и отпечатку файла (длина + mtime + SHA-256 первых 4 КиБ); при замене
+//! файла перечитывается.
 //! JSON и скобочный формат в рантайме не разбираются.
 //!
 //! Раскладка файла:
@@ -1519,10 +1520,40 @@ const PROCESS_BUNDLE_CACHE_MAX: usize = 8;
 struct CachedBundle {
     len: u64,
     modified: Option<SystemTime>,
+    prefix_sha256: [u8; 32],
     bundle: Arc<CompiledBundle>,
 }
 
 static PROCESS_BUNDLES: OnceLock<Mutex<HashMap<PathBuf, CachedBundle>>> = OnceLock::new();
+
+/// Сколько байт с начала файла входит в отпечаток кэша бандла.
+const FINGERPRINT_PREFIX_BYTES: u64 = 4096;
+
+type BundleFingerprint = (u64, Option<SystemTime>, [u8; 32]);
+
+/// Отпечаток файла: длина + mtime + SHA-256 первых `FINGERPRINT_PREFIX_BYTES`
+/// байт (заголовок и начало manifest). Хэш префикса обнаруживает замену файла
+/// той же длины с тем же mtime, если изменился заголовок/magic/начало manifest;
+/// изменение только в хвосте при неизменных длине и mtime не обнаруживается
+/// (осознанный компромисс, см. docs/development.md).
+fn file_fingerprint(path: &Path) -> Result<BundleFingerprint, String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let len = metadata.len();
+    let modified = metadata.modified().ok();
+    let mut prefix = Vec::with_capacity(FINGERPRINT_PREFIX_BYTES as usize);
+    (&file)
+        .take(FINGERPRINT_PREFIX_BYTES)
+        .read_to_end(&mut prefix)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(&prefix);
+    let prefix_sha256: [u8; 32] = hasher.finalize().into();
+    Ok((len, modified, prefix_sha256))
+}
 
 fn insert_cached_bundle(
     cache: &mut HashMap<PathBuf, CachedBundle>,
@@ -1543,27 +1574,25 @@ fn insert_cached_bundle(
 }
 
 /// Загрузка бандла с кэшем за процессом по каноническому пути и отпечатку
-/// файла (длина + mtime). При замене файла по тому же пути (включая
-/// `--refresh` авто-режима) кэш перечитывает бандл; размер кэша ограничен.
+/// файла (длина + mtime + SHA-256 первых 4 КиБ). При замене файла по тому же
+/// пути (включая `--refresh` авто-режима) кэш перечитывает бандл; размер кэша
+/// ограничен.
 pub fn load_process(path: impl AsRef<Path>) -> Result<Arc<CompiledBundle>, String> {
     let path = path.as_ref();
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let before = std::fs::metadata(&key).map_err(|e| format!("{}: {e}", path.display()))?;
-    let fingerprint = (before.len(), before.modified().ok());
+    let fingerprint = file_fingerprint(&key)?;
     let cache = PROCESS_BUNDLES.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.get(&key) {
-            if (cached.len, cached.modified) == fingerprint {
+            if (cached.len, cached.modified, cached.prefix_sha256) == fingerprint {
                 return Ok(cached.bundle.clone());
             }
         }
     }
     let loaded = Arc::new(CompiledBundle::load_file(&key)?);
     // Кэшируем, только если файл не изменился за время чтения.
-    let stable = std::fs::metadata(&key)
-        .ok()
-        .is_some_and(|meta| (meta.len(), meta.modified().ok()) == fingerprint);
+    let stable = file_fingerprint(&key).is_ok_and(|after| after == fingerprint);
     if !stable {
         return Ok(loaded);
     }
@@ -1574,6 +1603,7 @@ pub fn load_process(path: impl AsRef<Path>) -> Result<Arc<CompiledBundle>, Strin
         CachedBundle {
             len: fingerprint.0,
             modified: fingerprint.1,
+            prefix_sha256: fingerprint.2,
             bundle: loaded,
         },
     ))
@@ -5794,6 +5824,36 @@ mod tests {
     }
 
     #[test]
+    fn load_process_cache_reloads_when_prefix_changes_with_same_len_and_mtime() {
+        let dir = load_process_temp_dir("same-mtime");
+        let path = dir.join("bundle.v8fb");
+        let bytes = fixture_bytes();
+        let fixed_mtime = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::write(&path, &bytes).unwrap();
+        set_modified(&path, fixed_mtime);
+        let first = load_process(&path).unwrap();
+        let second = load_process(&path).unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.bundle_id(), "platform-8.3.20");
+
+        // Та же длина и тот же mtime, но изменён заголовок в первых 4 КиБ:
+        // отпечаток обязан измениться, кэш — перечитать файл и вернуть ошибку.
+        let mut broken = bytes.clone();
+        broken[0] = b'X';
+        std::fs::write(&path, &broken).unwrap();
+        set_modified(&path, fixed_mtime);
+        let err = load_process(&path).unwrap_err();
+        assert!(err.contains("V8FB") || err.contains("magic"), "{err}");
+
+        // Контроль: восстановление исходного файла с тем же mtime снова валидно.
+        std::fs::write(&path, &bytes).unwrap();
+        set_modified(&path, fixed_mtime);
+        let third = load_process(&path).unwrap();
+        assert_eq!(third.bundle_id(), "platform-8.3.20");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn process_cache_evicts_entries_over_limit() {
         let fixture = Arc::new(fixture_bundle());
         let mut cache: HashMap<PathBuf, CachedBundle> = HashMap::new();
@@ -5805,6 +5865,7 @@ mod tests {
                 CachedBundle {
                     len: 1,
                     modified: None,
+                    prefix_sha256: [0u8; 32],
                     bundle: fixture.clone(),
                 },
             );
