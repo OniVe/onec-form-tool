@@ -376,10 +376,13 @@ jobs:
   # Публикация «всё или ничего»: леги выше ничего не пишут в GitHub Releases — они собирают
   # файлы и отдают их workflow-артефактами. Один job скачивает полный набор, добавляет
   # data-ассеты (bundles.json и profiles/*.v8fb с .sha256) и проверяет состав и sha256;
-  # если релиз уже полон — чистый no-op, иначе создаёт ЧЕРНОВИК, подписывает файлы
+  # если релиз уже полон — чистый no-op; неполный черновик пересоздаётся; опубликованный
+  # релиз с другим набором ассетов не пересоздаётся (fail-closed: для изменения состава
+  # релиза нужен новый тег/версия). Иначе создаёт ЧЕРНОВИК, подписывает файлы
   # GitHub-аттестациями (Sigstore), заливает в него все ассеты и публикует его отдельным
   # действием: публично релиз появляется только целиком. При сбое недосозданный черновик
-  # удаляется (плюс страховочный шаг if: always()), конкурентные прогоны сериализуются.
+  # удаляется (плюс страховочный шаг if: always()); опубликованный релиз не удаляется
+  # никогда, конкурентные прогоны сериализуются.
   publish-release:
     name: publish release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -519,28 +522,37 @@ jobs:
           want_names=$(LC_ALL=C sort expected_names.txt | paste -sd, -)
           # shellcheck source=.github/scripts/release-state.sh
           source .github/scripts/release-state.sh
-          cleanup_incomplete() {
+          cleanup_draft() {
             local state="$1"
-            case "${state}" in
-              "missing") echo "nothing to clean up (release is absent)";;
-              "ok false ${want_names}") echo "complete release left in place";;
-              "error") echo "release state unknown; not touching anything";;
-              *) echo "removing incomplete release (${state})"
-                 gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+            case "$(release_cleanup_action "${state}")" in
+              "delete")
+                echo "removing draft release (${state})"
+                gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+              *)
+                echo "keeping release untouched (${state})";;
             esac
           }
           state=$(release_state)
-          if [ "${state}" = "error" ]; then
-            echo "cannot determine the release state; aborting"; exit 1
-          fi
-          if [ "${state}" = "ok false ${want_names}" ]; then
-            echo "release ${GITHUB_REF_NAME} is already published with the complete asset set; nothing to do"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          action=$(release_prepare_action "${state}" "${want_names}")
+          case "${action}" in
+            "fail")
+              case "${state}" in
+                "error")
+                  echo "cannot determine the release state; aborting";;
+                "ok false "*)
+                  echo "published release ${GITHUB_REF_NAME} already exists with a different asset set; refusing to touch it (${state}); to change the release assets publish a new tag/version";;
+                *)
+                  echo "unexpected release state (${state}); refusing to touch it";;
+              esac
+              exit 1;;
+            "skip")
+              echo "release ${GITHUB_REF_NAME} is already published with the complete asset set; nothing to do"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0;;
+          esac
           echo "skip=false" >> "$GITHUB_OUTPUT"
           if [ "${state}" != "missing" ]; then
-            echo "existing release is not the expected complete set (${state}); recreating"
+            echo "existing release is an incomplete draft (${state}); recreating"
             gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes
           fi
           if ! gh release create "${GITHUB_REF_NAME}" \
@@ -550,7 +562,7 @@ jobs:
               --title "${GITHUB_REF_NAME} — onec-form-tool" \
               --notes-file body.md; then
             echo "draft creation failed"
-            cleanup_incomplete "$(release_state)"
+            cleanup_draft "$(release_state)"
             exit 1
           fi
       # actions/attest-build-provenance@v4.2.2 (запиннено по SHA)
@@ -571,27 +583,26 @@ jobs:
           if [ ! -s expected_names.txt ]; then
             echo "expected_names.txt is missing; aborting"; exit 1
           fi
-          want_names=$(LC_ALL=C sort expected_names.txt | paste -sd, -)
           # shellcheck source=.github/scripts/release-state.sh
           source .github/scripts/release-state.sh
-          cleanup_incomplete() {
+          cleanup_draft() {
             local state="$1"
-            case "${state}" in
-              "missing") echo "nothing to clean up (release is absent)";;
-              "ok false ${want_names}") echo "complete release left in place";;
-              "error") echo "release state unknown; not touching anything";;
-              *) echo "removing incomplete release (${state})"
-                 gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+            case "$(release_cleanup_action "${state}")" in
+              "delete")
+                echo "removing draft release (${state})"
+                gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+              *)
+                echo "keeping release untouched (${state})";;
             esac
           }
           if ! gh release upload "${GITHUB_REF_NAME}" dist/* -R "${GITHUB_REPOSITORY}"; then
             echo "asset upload failed"
-            cleanup_incomplete "$(release_state)"
+            cleanup_draft "$(release_state)"
             exit 1
           fi
           if ! gh release edit "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --draft=false; then
             echo "publishing failed"
-            cleanup_incomplete "$(release_state)"
+            cleanup_draft "$(release_state)"
             exit 1
           fi
           echo "release ${GITHUB_REF_NAME} published with the full asset set"
@@ -602,18 +613,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # На успехе это no-op (релиз полный и опубликованный). Убирает только черновик или
-          # неполный релиз после сбоя, отмены или убийства раннера.
+          # На успехе это no-op (релиз полный и опубликованный). Удаляет только черновик
+          # (ok true ...), оставшийся после сбоя, отмены или убийства раннера;
+          # опубликованный релиз (ok false ...), error и missing не трогает никогда.
           if [ ! -s expected_names.txt ]; then
             echo "expected_names.txt is missing; not touching the release"; exit 0
           fi
-          want_names=$(LC_ALL=C sort expected_names.txt | paste -sd, -)
           # shellcheck source=.github/scripts/release-state.sh
           source .github/scripts/release-state.sh
           state=$(release_state)
-          case "${state}" in
-            "missing"|"error") echo "nothing to clean up (${state})";;
-            "ok false ${want_names}") echo "complete release left in place";;
-            *) echo "removing leftover draft/partial release (${state})"
-               gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+          case "$(release_cleanup_action "${state}")" in
+            "delete")
+              echo "removing leftover draft release (${state})"
+              gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+            *)
+              echo "keeping release untouched (${state})";;
           esac
