@@ -126,6 +126,7 @@ onec-form-tool build Имя --bundle tests/fixtures/platform-8.3.20.v8fb
 # проверка контрольной суммы
 certutil -hashfile onec-form-tool-<версия>-win-x64.zip SHA256        # Windows
 sha256sum -c onec-form-tool-<версия>-linux-x64.tar.gz.sha256         # Linux
+shasum -a 256 -c onec-form-tool-<версия>-osx-arm64.tar.gz.sha256     # macOS
 
 # проверка происхождения сборки (GitHub attestation)
 gh attestation verify onec-form-tool-<версия>-win-x64.exe -R OniVe/onec-form-tool
