@@ -830,7 +830,7 @@ fn border_without_border_writes_style_guid_by_platform() {
         // WithoutBorder width=1 для PeriodField — не шаблонная рамка
         // (шаблон PeriodField — Single width=1): 8.3.20/8.3.21 пишут zero,
         // 8.3.22+ сохраняют 48312c09-... (сверено с платформой 8.3.21/8.3.22).
-        let built = build_form_built(&profile, period_border, "").unwrap();
+        let built = build_form_built(profile, period_border, "").unwrap();
         let node = built_form0(&built);
         let item = find_named_item(&node, "Период").expect("Период в form0");
         let border = border_at(item, &[39, 8]);
@@ -845,7 +845,7 @@ fn border_without_border_writes_style_guid_by_platform() {
         // LabelDecoration WithoutBorder width=1 совпадает с шаблонной рамкой
         // (код 0, ширина 1): платформа не перезаписывает рамку и сохраняет
         // шаблонный style-GUID 48312c09-... на всех платформах.
-        let built = build_form_built(&profile, &label_border("WithoutBorder", 1), "").unwrap();
+        let built = build_form_built(profile, &label_border("WithoutBorder", 1), "").unwrap();
         let node = built_form0(&built);
         let item = find_named_item(&node, "Рамка").expect("Рамка в form0");
         let border = border_at(item, &[18, 8]);
@@ -859,7 +859,7 @@ fn border_without_border_writes_style_guid_by_platform() {
 
         // WithoutBorder width=2: [3] совпадает с шаблоном, [4] отличается —
         // проверка «same» обязана сравнивать весь список, а не только [3]/[4].
-        let built = build_form_built(&profile, &label_border("WithoutBorder", 2), "").unwrap();
+        let built = build_form_built(profile, &label_border("WithoutBorder", 2), "").unwrap();
         let node = built_form0(&built);
         let item = find_named_item(&node, "Рамка").expect("Рамка в form0");
         let border = border_at(item, &[18, 8]);
@@ -871,7 +871,7 @@ fn border_without_border_writes_style_guid_by_platform() {
         );
 
         // Контроль: Single width=1 по-прежнему пишет код 1 и GUID по платформе.
-        let built = build_form_built(&profile, &label_border("Single", 1), "").unwrap();
+        let built = build_form_built(profile, &label_border("Single", 1), "").unwrap();
         let node = built_form0(&built);
         let item = find_named_item(&node, "Рамка").expect("Рамка в form0");
         let border = border_at(item, &[18, 8]);
@@ -892,7 +892,7 @@ fn border_without_border_writes_style_guid_by_platform() {
         );
 
         // Контроль: Single width=2 — не-шаблонная рамка.
-        let built = build_form_built(&profile, &label_border("Single", 2), "").unwrap();
+        let built = build_form_built(profile, &label_border("Single", 2), "").unwrap();
         let node = built_form0(&built);
         let item = find_named_item(&node, "Рамка").expect("Рамка в form0");
         let border = border_at(item, &[18, 8]);
@@ -906,7 +906,7 @@ fn border_without_border_writes_style_guid_by_platform() {
 
         // Контроль: CalendarField Single width=1 совпадает с шаблонной рамкой
         // (Single width=1) и не должен меняться — GUID остаётся шаблонным.
-        let built = build_form_built(&profile, calendar_border, "").unwrap();
+        let built = build_form_built(profile, calendar_border, "").unwrap();
         let node = built_form0(&built);
         let item = find_named_item(&node, "Календарь").expect("Календарь в form0");
         let border = border_at(item, &[39, 18]);
@@ -927,7 +927,7 @@ fn form_level_table_is_rejected_and_child_table_is_valid() {
         let profile = bundle
             .resolve(&ProfileSelector::new().platform(platform))
             .unwrap();
-        let err = build_form_built(&profile, "", r#"<Table name="Т" id="100"/>"#)
+        let err = build_form_built(profile, "", r#"<Table name="Т" id="100"/>"#)
             .err()
             .expect("ожидалась ошибка Form.Table");
         assert!(
@@ -937,7 +937,7 @@ fn form_level_table_is_rejected_and_child_table_is_valid() {
         );
         // Контроль: Table как дочерний элемент ChildItems — валидный элемент.
         let built = build_form_built(
-            &profile,
+            profile,
             r#"<Table name="Т" id="100"><ChildItems/></Table>"#,
             "",
         )
@@ -960,7 +960,7 @@ fn nested_table_in_nested_contexts_fails_closed() {
             r#"<InputField name="П" id="100"><ExtendedTooltip name="ПП" id="101"><Table name="Т" id="102"/></ExtendedTooltip></InputField>"#,
             r#"<InputField name="П" id="100"><ContextMenu name="КМ" id="101"><PredefinedChildItems><Table name="Т" id="102"/></PredefinedChildItems></ContextMenu></InputField>"#,
         ] {
-            let err = build_form_built(&profile, xml, "")
+            let err = build_form_built(profile, xml, "")
                 .err()
                 .expect("ожидалась ошибка вложенного Table");
             assert!(
@@ -976,7 +976,7 @@ fn nested_table_in_nested_contexts_fails_closed() {
         // Контроль: валидный вложенный Table InputField в 4/50 продолжает работать.
         if matches!(platform, "8.3.23" | "8.3.27") {
             let built = build_form_built(
-                &profile,
+                profile,
                 r#"<InputField name="П" id="100"><Table name="Т" id="101"><ChildItems/></Table></InputField>"#,
                 "",
             )

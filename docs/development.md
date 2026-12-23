@@ -320,9 +320,9 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
    `sha256` и `size` для `platform-range-8.3.20-8.3.27.v8fb` и
    `platform-8.5.4.v8fb` (записи не пересекаются по `platform_range`).
 
-3. Приложить к GitHub Release с тегом три ассета: `bundles.json`,
-   `platform-range-8.3.20-8.3.27.v8fb` и `platform-8.5.4.v8fb`. При
-   `--bundle-url` по умолчанию
+3. К GitHub Release с тегом workflow прикладывает `bundles.json`,
+   `platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.4.v8fb` и их `.sha256`
+   автоматически. При `--bundle-url` по умолчанию
    `https://github.com/OniVe/onec-form-tool/releases/latest/download`
    манифест запрашивается как `<base>/bundles.json`, бандл — как
    `<base>/<file>` (HTTP-клиент `ureq` с rustls, редиректы поддерживаются).
@@ -331,3 +331,40 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
    один каталог и запустить сборку с `--bundle-url ./<каталог>` или
    `file:///...`. Combined-бандл `platform-range-8.3.20-8.5.v8fb` (`--range-85`)
    остаётся тестовой фикстурой и в релизный манифест не входит.
+
+## CI и публикация
+
+`.github/workflows/ci.yml` запускается на push в `main` (и `master`), теги `v*`,
+pull request и вручную (`workflow_dispatch`). Job `test` (Windows и Linux)
+проверяет LF-переводы строк по `.gitattributes` (каталоги `data/**`,
+`tests/fixtures/**`, `tools/**` и `*.bat`/`*.cmd` исключены), запускает
+`cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
+`cargo test --locked` и `cargo build --release --locked`. На Linux дополнительно
+шаг «Verify release bundles and manifest» собирает `bundle-build --range` и
+`--only-85` во временный каталог, сверяет байты, sha256 и размер с
+`profiles/*.v8fb` и `bundles.json` и проверяет чистоту `git diff`.
+
+Список платформ — единый источник `.github/platforms.json` (7 платформ); из него
+`job platforms` строит матрицу сборки. `build-matrix` собирает все платформы на
+push в `main`/`master` и `workflow_dispatch` (не на PR и не на теге). По тегу
+`vX.Y.Z` job `release` проверяет, что `version` в `Cargo.toml` совпадает с тегом,
+а `.github/release-body.md` не пуст и содержит `[X.Y.Z]`, собирает архивы
+(`.zip` для Windows, `.tar.gz` для Unix) + сырые бинарники + `.sha256` и отдаёт
+их workflow-артефактами. Job `publish-release` скачивает полный набор, добавляет
+`bundles.json` и `profiles/*.v8fb` с `.sha256`, проверяет состав по
+`python3 .github/scripts/platforms.py names <версия>` и sha256 каждого файла
+(`release-state.sh` различает `missing` / `ok <draft> <names>` / `error`),
+создаёт черновик, подписывает файлы GitHub-аттестациями и публикует релиз только
+целиком; при сбое или отмене неполный черновик удаляется.
+
+Локальная проверка без GitHub:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --offline -j 1
+cargo build --release --offline --locked
+python3 .github/scripts/platforms.py matrix
+python3 .github/scripts/platforms.py names 0.1.0
+bash -n .github/scripts/release-state.sh
+```

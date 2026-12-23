@@ -94,7 +94,7 @@ fn main() {
         usage();
     };
     if cmd == "mcp" {
-        for arg in rest {
+        if let Some(arg) = rest.iter().next() {
             match arg.as_str() {
                 "-h" | "--help" => {
                     print_usage();

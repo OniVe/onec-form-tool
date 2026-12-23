@@ -2,7 +2,18 @@
 name = "onec-form-tool"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "Автономный CLI и MCP-сервер для сборки внешних обработок (.epf) и отчётов (.erf) 1С:Предприятие 8 из Designer XML без установленной платформы 1С"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/OniVe/onec-form-tool"
+readme = "README.md"
+keywords = ["1c", "epf", "erf", "cli", "mcp"]
+categories = ["command-line-utilities", "development-tools"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
 
 [dependencies]
 flate2 = "1"

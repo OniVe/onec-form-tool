@@ -20,6 +20,10 @@ const FIELD_CLASS: &str = "77ffcc29-7f2d-4223-b22f-19666e7250ba";
 const DECORATION_CLASS: &str = "3d3cb80c-508b-41fa-8a18-680cdf5f1712";
 const GROUP_CLASS: &str = "cd5394d0-7dda-4b56-8927-93ccbe967a01";
 
+type BagProp = BTreeMap<(String, String), BTreeMap<String, Vec<(String, String)>>>;
+type FormsByPath = BTreeMap<String, BTreeMap<String, Vec<(Vec<usize>, String)>>>;
+type ProbeForm = (BTreeMap<String, Vec<Node>>, Vec<Value>);
+
 const PROBE_TYPES: &[&str] = &[
     "PDFDocumentField",
     "RadioButtonField",
@@ -1168,7 +1172,7 @@ fn emit_props_all(dir: &Path, catalog_path: &Path) -> Result<(), String> {
                 continue;
             }
             let Some(typ) = p.get("type").and_then(Value::as_str) else {
-                for (val, inner) in complex_variants(&pn, "?") {
+                for (val, inner) in complex_variants(pn, "?") {
                     variants.push((pn.clone(), val, inner, false));
                 }
                 continue;
@@ -1687,8 +1691,7 @@ fn learn_props(dir: &Path, catalog_path: &Path, data_dir: &Path) -> Result<(), S
 
         type Changes = Vec<(Vec<usize>, String)>;
         let mut by_prop: BTreeMap<(String, String), BTreeMap<String, Changes>> = BTreeMap::new();
-        let mut bag_prop: BTreeMap<(String, String), BTreeMap<String, Vec<(String, String)>>> =
-            BTreeMap::new();
+        let mut bag_prop: BagProp = BTreeMap::new();
         let mut roles_insert: BTreeMap<String, usize> = BTreeMap::new();
         for v in manifest["variants"].as_array().into_iter().flatten() {
             let Some(id) = v.get("id").and_then(Value::as_str) else {
@@ -2071,8 +2074,7 @@ fn learn_props(dir: &Path, catalog_path: &Path, data_dir: &Path) -> Result<(), S
                     Some("50") => 24,
                     _ => 23,
                 };
-                let mut fby: BTreeMap<String, BTreeMap<String, Vec<(Vec<usize>, String)>>> =
-                    BTreeMap::new();
+                let mut fby: FormsByPath = BTreeMap::new();
                 for f in forms.iter().filter(|f| {
                     !f.get("prop")
                         .and_then(Value::as_str)
@@ -2699,7 +2701,7 @@ fn probe_field_path(base: &[Node], body: &[Node], ignore: &[usize]) -> Option<Ve
     if pref.is_empty() { None } else { Some(pref) }
 }
 
-fn load_probe_form(d: &Path) -> Result<(BTreeMap<String, Vec<Node>>, Vec<Value>), String> {
+fn load_probe_form(d: &Path) -> Result<ProbeForm, String> {
     let manifest: Value =
         serde_json::from_str(&read_text(&d.join("manifest.json"))?).map_err(|e| e.to_string())?;
     let epf = container::read_epf(&d.join("out.epf"))?;

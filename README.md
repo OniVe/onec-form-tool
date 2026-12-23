@@ -1,5 +1,8 @@
 # onec-form-tool
 
+[![CI](https://github.com/OniVe/onec-form-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/OniVe/onec-form-tool/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/OniVe/onec-form-tool)](https://github.com/OniVe/onec-form-tool/releases)
+
 `onec-form-tool` — автономный CLI на Rust для сборки внешних обработок (`.epf`)
 и внешних отчётов (`.erf`) 1С:Предприятие 8 из исходников Designer XML — без
 установленной платформы 1С при сборке (за счёт поставляемого `.v8fb`-профиля),
@@ -92,6 +95,44 @@ EPF_TOOL_BUNDLE=tests/fixtures/platform-8.3.20.v8fb \
 # --bundle без --target/--platform: профиль по умолчанию
 onec-form-tool build Имя --bundle tests/fixtures/platform-8.3.20.v8fb
 ```
+
+## Релизы
+
+Готовые бинарники и данные — в [GitHub Releases](https://github.com/OniVe/onec-form-tool/releases):
+архивы `onec-form-tool-<версия>-<платформа>` и сырые бинарники для каждой из семи
+платформ; рядом с каждым файлом — `.sha256`, хэши также перечислены в описании
+релиза. Каждый файл релиза подписан GitHub-аттестацией (Sigstore) — проверяемое
+происхождение сборки.
+
+| Платформа | Архив | Сырой бинарник |
+| --- | --- | --- |
+| Windows x64 | `onec-form-tool-<версия>-win-x64.zip` | `onec-form-tool-<версия>-win-x64.exe` |
+| Windows arm64 | `onec-form-tool-<версия>-win-arm64.zip` | `onec-form-tool-<версия>-win-arm64.exe` |
+| Linux x64 (glibc) | `onec-form-tool-<версия>-linux-x64.tar.gz` | `onec-form-tool-<версия>-linux-x64` |
+| Linux x64 (musl, static) | `onec-form-tool-<версия>-linux-musl-x64.tar.gz` | `onec-form-tool-<версия>-linux-musl-x64` |
+| Linux arm64 | `onec-form-tool-<версия>-linux-arm64.tar.gz` | `onec-form-tool-<версия>-linux-arm64` |
+| macOS arm64 | `onec-form-tool-<версия>-osx-arm64.tar.gz` | `onec-form-tool-<версия>-osx-arm64` |
+| macOS x64 | `onec-form-tool-<версия>-osx-x64.tar.gz` | `onec-form-tool-<версия>-osx-x64` |
+
+**Ассеты данных.** Авто-режим `--target` по умолчанию берёт манифест и бандлы с
+`https://github.com/OniVe/onec-form-tool/releases/latest/download`, поэтому к
+каждому релизу прикладываются `bundles.json`, релизные профили
+`platform-range-8.3.20-8.3.27.v8fb` и `platform-8.5.4.v8fb` и их `.sha256`.
+Происхождение и контрольные суммы — в [profiles/README.md](profiles/README.md) и
+[docs/provenance.md](docs/provenance.md); профили-бандлы — производные данные
+платформы 1С и не покрываются MIT/Apache-лицензией проекта (см. [NOTICE](NOTICE)).
+
+```sh
+# проверка контрольной суммы
+certutil -hashfile onec-form-tool-<версия>-win-x64.zip SHA256        # Windows
+sha256sum -c onec-form-tool-<версия>-linux-x64.tar.gz.sha256         # Linux
+
+# проверка происхождения сборки (GitHub attestation)
+gh attestation verify onec-form-tool-<версия>-win-x64.exe -R OniVe/onec-form-tool
+```
+
+На macOS скачанный через браузер бинарник может ловить карантин Gatekeeper —
+снимите его (`xattr -d com.apple.quarantine <файл>`).
 
 ## Использование
 
@@ -418,7 +459,12 @@ runtime ждёт её завершения (до сетевого таймаут
 
 ## Разработка
 
-Тесты: `cargo test` (и `cargo test --offline`). Структура проекта (кратко):
+Тесты: `cargo test` (и `cargo test --offline`); проверки перед PR —
+`cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
+`cargo test --locked`. CI (`.github/workflows/ci.yml`) выполняет их на Windows и
+Linux, проверяет LF-переводы строк по `.gitattributes` и на Linux пересобирает
+`bundle-build` в tmp-каталог, сверяя результат с `profiles/*.v8fb` и
+`bundles.json`. Структура проекта (кратко):
 
 - `src/main.rs` — CLI (авто/ручной режимы, коды 0/1/2);
 - `src/build_api.rs` — общая логика сборки для CLI и MCP (режимы, конфликты,
@@ -469,7 +515,11 @@ cargo run --release --bin bundle-build -- --range-85 \
 | `tests/fixtures/platform-8.3.20.v8fb` | synthetic-бандл профиля 8.3.20 (test-only) | `2ab9c976…` | 386495 |
 | `tests/fixtures/platform-range-8.3.20-8.5.v8fb` | combined, только для тестов | `14fdc2b5…` | 2284379 |
 
+Релиз публикуется по тегу `vX.Y.Z`: обновите `version` в `Cargo.toml` и заголовок
+`[X.Y.Z]` в `.github/release-body.md`, убедитесь, что `bundles.json` и
+`profiles/*.v8fb` актуальны, и отправьте тег. Workflow соберёт бинарники для семи
+платформ (`.github/platforms.json`), приложит `bundles.json` и профили с `.sha256`,
+проверит полный набор и опубликует GitHub Release с аттестациями.
+
 Подробности о генерации данных, устройстве `.v8fb`/overlays, тестах и
-подготовке релиза (манифест `bundles.json` и `.v8fb` прикладываются к GitHub
-Release с тегом; default URL — `releases/latest/download`) — в
-[docs/development.md](docs/development.md).
+подготовке релиза — в [docs/development.md](docs/development.md).

@@ -311,61 +311,54 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
     let obj_module_path = base_dir.join("Ext").join("ObjectModule.bsl");
     let obj_module_text = read_text_lossy(&obj_module_path)?;
 
-    // Записи внешнего контейнера.
-    let mut entries: Vec<Entry> = Vec::new();
-
-    // root
-    entries.push(brace_entry(
-        "root",
-        Node::List(vec![
-            Node::atom("2"),
-            Node::atom(file_uuid.clone()),
-            Node::atom(""),
-        ]),
-    ));
-
-    // version
-    entries.push(brace_entry(
-        "version",
-        Node::List(vec![Node::List(vec![
-            Node::atom(profile.layout.binary_version_major.to_string()),
-            Node::atom(profile.layout.binary_version_minor.to_string()),
+    // Записи внешнего контейнера: root, version, copyinfo и заголовок объекта.
+    let mut entries: Vec<Entry> = vec![
+        brace_entry(
+            "root",
             Node::List(vec![
-                Node::atom(profile.layout.platform_version.clone()),
-                Node::atom(profile.layout.platform_version_patch.clone()),
+                Node::atom("2"),
+                Node::atom(file_uuid.clone()),
+                Node::atom(""),
             ]),
-        ])]),
-    ));
-
-    // copyinfo
-    entries.push(brace_entry(
-        "copyinfo",
-        build_copyinfo(
-            &object_id,
-            &obj_name,
-            &type_id,
-            &forms,
-            &default_form_uuid,
-            is_report,
         ),
-    ));
-
-    // Заголовок внешнего объекта.
-    entries.push(brace_entry(
-        &file_uuid,
-        build_root_header(
+        brace_entry(
+            "version",
+            Node::List(vec![Node::List(vec![
+                Node::atom(profile.layout.binary_version_major.to_string()),
+                Node::atom(profile.layout.binary_version_minor.to_string()),
+                Node::List(vec![
+                    Node::atom(profile.layout.platform_version.clone()),
+                    Node::atom(profile.layout.platform_version_patch.clone()),
+                ]),
+            ])]),
+        ),
+        brace_entry(
+            "copyinfo",
+            build_copyinfo(
+                &object_id,
+                &obj_name,
+                &type_id,
+                &forms,
+                &default_form_uuid,
+                is_report,
+            ),
+        ),
+        brace_entry(
             &file_uuid,
-            &object_id,
-            &obj_name,
-            &obj_synonym,
-            &obj_comment,
-            &type_id,
-            &value_id,
-            &default_form_uuid,
-            &forms,
-            is_report,
+            build_root_header(
+                &file_uuid,
+                &object_id,
+                &obj_name,
+                &obj_synonym,
+                &obj_comment,
+                &type_id,
+                &value_id,
+                &default_form_uuid,
+                &forms,
+                is_report,
+            ),
         ),
-    ));
+    ];
 
     // Формы.
     for (fuuid, _, built) in &forms {
@@ -428,6 +421,9 @@ fn resolve_form_ref(reference: &str, forms: &[(String, String, FormBuilt)]) -> O
         .map(|(uuid, _, _)| uuid.clone())
 }
 
+// Параметры соответствуют полям заголовка внешнего объекта 1С и передаются
+// явно из единственной точки вызова.
+#[allow(clippy::too_many_arguments)]
 fn build_root_header(
     file_uuid: &str,
     object_id: &str,
@@ -581,7 +577,7 @@ fn build_copyinfo(
             }
         }
     }
-    pairs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    pairs.sort_by_key(|a| a.0.to_lowercase());
     let mut names = vec![Node::atom(pairs.len().to_string())];
     for (_, p) in pairs {
         names.push(p);
@@ -595,7 +591,7 @@ fn build_copyinfo(
             }
         }
     }
-    type_pairs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    type_pairs.sort_by_key(|a| a.0.to_lowercase());
     let mut gen_type = vec![Node::atom(type_pairs.len().to_string())];
     for (tid, oid, flag) in type_pairs {
         gen_type.push(Node::List(vec![

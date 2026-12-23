@@ -1,0 +1,28 @@
+# Единые переводы строк: LF и в репозитории, и в рабочем дереве.
+# CI-проверка «Check line endings (LF)» опирается на эти атрибуты.
+* text=auto eol=lf
+
+# Сгенерированные данные, фикстуры и каталоги сохраняют исторические переводы
+# строк (встречаются CRLF) — git не нормализует их байты.
+data/** -text
+tests/fixtures/** -text
+tools/** -text
+
+# Windows-скрипты (если появятся): этим форматам нужен CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Бинарные бандлы и контейнеры
+*.v8fb binary
+*.epf binary
+*.erf binary
+
+# Сгенерированное: вне статистики языков и свёрнуто в диффах
+Cargo.lock linguist-generated=true
+
+# git archive: служебные файлы не нужны в экспортных архивах
+/.github export-ignore
+/tools export-ignore
+/tests export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore

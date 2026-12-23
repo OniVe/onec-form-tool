@@ -344,9 +344,7 @@ fn serialize_settings_node(
     parent_local: &str,
 ) -> String {
     let local = node.local.as_str();
-    let elem_ns = if default_ns == NS_CORE {
-        NS_CORE
-    } else if parent_local == "appearance" && local == "item" {
+    let elem_ns = if default_ns == NS_CORE || (parent_local == "appearance" && local == "item") {
         NS_CORE
     } else {
         NS_SETTINGS
@@ -492,6 +490,9 @@ struct Builder<'a> {
     owner_name: String,
 }
 
+// Публичная точка входа сборки формы: параметры — входные данные формы
+// (профиль, дескриптор, владелец, раскладка, модуль, конфиг, uuid).
+#[allow(clippy::too_many_arguments)]
 pub fn build_form(
     profile: &PlatformProfile,
     desc: &FormDescriptor,
@@ -1047,11 +1048,11 @@ impl<'a> Builder<'a> {
             "table" => {
                 let txt = el.deep_text_trim();
                 if let Some(k) = spec.map.get(&txt) {
-                    return Ok(parse_tok(k)?);
+                    return parse_tok(k);
                 }
                 if ctx == "CheckBoxField" && name == "CheckBoxType" && txt == "Auto" {
                     if let Some(k) = &spec.default_key {
-                        return Ok(parse_tok(k)?);
+                        return parse_tok(k);
                     }
                 }
                 Err(format!(
@@ -3300,11 +3301,11 @@ impl<'a> Builder<'a> {
         let internal = obj
             .child("InternalInfo")
             .ok_or_else(|| format!("{}: нет InternalInfo", path.display()))?;
-        let mut rank = 0usize;
-        for gt in internal
+        for (rank, gt) in internal
             .children
             .iter()
             .filter(|c| c.local == "GeneratedType")
+            .enumerate()
         {
             if gt.attr("name") == Some(type_name) {
                 let type_id = gt
@@ -3325,7 +3326,6 @@ impl<'a> Builder<'a> {
                 }
                 return Ok(type_id);
             }
-            rank += 1;
         }
         Err(format!(
             "{}: GeneratedType '{type_name}' не найден",
@@ -3847,7 +3847,7 @@ impl<'a> Builder<'a> {
         let Some(ctx) = self.profile.contexts.get("Form") else {
             return Ok(());
         };
-        for (_name, spec) in ctx {
+        for spec in ctx.values() {
             if !spec.used {
                 continue;
             }

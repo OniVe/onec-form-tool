@@ -137,10 +137,10 @@ fn run() -> Result<(), String> {
                             found_objects = Some(pkg.clone());
                         }
                     }
-                    Some("http://v8.1c.ru/8.2/managed-application/logform") => {
-                        if found_values.is_none() {
-                            found_values = Some(pkg.clone());
-                        }
+                    Some("http://v8.1c.ru/8.2/managed-application/logform")
+                        if found_values.is_none() =>
+                    {
+                        found_values = Some(pkg.clone());
                     }
                     _ => {}
                 }

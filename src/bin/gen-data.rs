@@ -425,11 +425,14 @@ fn build_std_pictures(refs: &[RefForm]) -> Result<BTreeMap<String, String>, Stri
             let Some(id) = pic_raw.get(2).and_then(Node::as_list) else {
                 return Err(format!("{cname}: плохая ссылка картинки"));
             };
-            if id.len() == 2
-                && node_atom(&id[0]) == Some("0")
-                && let Some(guid) = node_atom(&id[1])
-            {
-                out.insert(name.to_string(), guid.to_string());
+            if id.len() == 2 && node_atom(&id[0]) == Some("0") {
+                if let Some(guid) = node_atom(&id[1]) {
+                    out.insert(name.to_string(), guid.to_string());
+                } else {
+                    return Err(format!(
+                        "{cname}: ссылка StdPicture.{name} не является GUID-ссылкой"
+                    ));
+                }
             } else {
                 return Err(format!(
                     "{cname}: ссылка StdPicture.{name} не является GUID-ссылкой"

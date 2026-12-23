@@ -1,0 +1,587 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # actions/checkout@v7.0.1 (запиннено по SHA)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # LF-инвариант: ни в индексе, ни в рабочем дереве нет CRLF/mixed
+      # (*.bat/*.cmd разрешены атрибутами в .gitattributes; data/**, tests/fixtures/**
+      # и tools/** сохраняют исторические переводы строк и исключены из проверки).
+      - name: Check line endings (LF)
+        shell: bash
+        run: |
+          bad=$(git ls-files --eol \
+            | grep -E '(i|w)/(crlf|mixed)' \
+            | grep -vE '\.(bat|cmd)$' \
+            | awk -F'\t' '$2 !~ /^"?(data|tests\/fixtures|tools)\//' || true)
+          if [ -n "$bad" ]; then
+            echo "CRLF/mixed files found:"; echo "$bad"; exit 1
+          fi
+      # Rust stable ставим сами через rustup (он есть на GitHub-hosted образах):
+      # сторонняя action не нужна — нечему устаревать и нечего исключать из Dependabot.
+      # Микро-ретраи: rustup ходит на сервер релизов, транзиентные сбои загрузки бывают.
+      - name: Install Rust (stable)
+        shell: bash
+        run: |
+          command -v rustup >/dev/null || { echo "rustup not found on this runner"; exit 1; }
+          attempt=1
+          while true; do
+            if rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "rustup install failed after 3 attempts"; exit 1
+            fi
+            echo "rustup install failed (attempt $attempt); retry in 20s"
+            sleep 20
+            attempt=$((attempt + 1))
+          done
+          rustup default stable
+      # Swatinem/rust-cache@v2 (запиннено по SHA)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      # Детерминированность релизных бандлов и согласованность bundles.json:
+      # bundle-build в tmp-каталог (репозиторий не меняется) байт-в-байт совпадает
+      # с profiles/*.v8fb, а sha256/size/состав манифеста — с profiles/*.v8fb.
+      - name: Verify release bundles and manifest
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp=$(mktemp -d)
+          trap 'rm -rf "${tmp}"' EXIT
+          target/release/bundle-build --range --data data \
+            --catalog tools/platform_logform_catalog.json \
+            --out "${tmp}/platform-range-8.3.20-8.3.27.v8fb"
+          target/release/bundle-build --only-85 --data data \
+            --catalog tools/platform_logform_catalog.json \
+            --out "${tmp}/platform-8.5.4.v8fb"
+          python3 - "${tmp}" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+
+          tmp = pathlib.Path(sys.argv[1])
+          root = pathlib.Path(".")
+          manifest = json.loads((root / "bundles.json").read_text(encoding="utf-8"))
+          if not isinstance(manifest, dict) or manifest.get("version") != 1:
+              raise SystemExit("bundles.json: invalid version")
+          bundles = manifest.get("bundles")
+          if not isinstance(bundles, list) or not bundles:
+              raise SystemExit("bundles.json: empty bundles")
+          expected = set()
+          for entry in bundles:
+              file = entry["file"]
+              rel = f"profiles/{file}"
+              profile = root / rel
+              built = tmp / file
+              if not profile.is_file():
+                  raise SystemExit(f"missing {rel}")
+              if not built.is_file():
+                  raise SystemExit(f"bundle-build did not produce {file}")
+              profile_bytes = profile.read_bytes()
+              built_bytes = built.read_bytes()
+              if built_bytes != profile_bytes:
+                  raise SystemExit(f"{file}: bundle-build output differs from {rel}")
+              sha = hashlib.sha256(profile_bytes).hexdigest()
+              if sha != entry.get("sha256"):
+                  raise SystemExit(
+                      f"{file}: sha256 mismatch: manifest {entry.get('sha256')}, actual {sha}"
+                  )
+              if len(profile_bytes) != entry.get("size"):
+                  raise SystemExit(
+                      f"{file}: size mismatch: manifest {entry.get('size')}, actual {len(profile_bytes)}"
+                  )
+              if not str(entry.get("platform_range", "")).strip():
+                  raise SystemExit(f"{file}: platform_range is missing")
+              expected.add(rel)
+          actual = {f"profiles/{p.name}" for p in (root / "profiles").glob("*.v8fb")}
+          if actual != expected:
+              raise SystemExit(
+                  f"profiles/*.v8fb mismatch: manifest {sorted(expected)}, files {sorted(actual)}"
+              )
+          print(f"release bundles verified: {len(expected)}")
+          PY
+          if git grep -nE '\.epfb|EPFB' -- . ':!.github/workflows/ci.yml'; then
+            echo "unexpected EPFB reference"; exit 1
+          fi
+          git diff --exit-code
+
+  # Единый источник списка платформ — .github/platforms.json: из него собираются матрицы
+  # build/release, список ассетов релиза (verify) — ручной дрейф исключён.
+  platforms:
+    name: platforms
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.load.outputs.matrix }}
+    steps:
+      # actions/checkout@v7.0.1 (запиннено по SHA)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Build the platform matrix
+        id: load
+        shell: bash
+        run: |
+          set -euo pipefail
+          matrix=$(python3 .github/scripts/platforms.py matrix)
+          if [ -z "${matrix}" ]; then
+            echo "failed to build the platform matrix"; exit 1
+          fi
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+  # Проверочная сборка всех релизных платформ на main (+ dispatch не по тегу):
+  # поломки платформ должны ловиться до тега, а не на релизе. PR не гоняем — экономим время.
+  build-matrix:
+    name: build (${{ matrix.key }})
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v'))
+      || (github.event_name == 'push'
+          && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
+    needs: platforms
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.platforms.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+    steps:
+      # actions/checkout@v7.0.1 (запиннено по SHA)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust (stable)
+        shell: bash
+        run: |
+          command -v rustup >/dev/null || { echo "rustup not found on this runner"; exit 1; }
+          attempt=1
+          while true; do
+            if rustup toolchain install stable --profile minimal --no-self-update; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "rustup install failed after 3 attempts"; exit 1
+            fi
+            echo "rustup install failed (attempt $attempt); retry in 20s"
+            sleep 20
+            attempt=$((attempt + 1))
+          done
+          rustup default stable
+      - name: Install target and musl toolchain
+        shell: bash
+        run: |
+          rustup target add "${TARGET}"
+          if [ "${TARGET}" = "x86_64-unknown-linux-musl" ]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+          fi
+      # Swatinem/rust-cache@v2 (запиннено по SHA)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ matrix.key }}
+      - name: Build release
+        shell: bash
+        run: cargo build --release --locked --target "${TARGET}"
+      - name: Smoke (--help)
+        shell: bash
+        run: |
+          bin="target/${TARGET}/release/onec-form-tool"
+          if [ -f "${bin}.exe" ]; then bin="${bin}.exe"; fi
+          "${bin}" --help > /dev/null
+      - name: Smoke in Alpine container (musl)
+        if: matrix.alpine == true
+        shell: bash
+        run: |
+          docker run --rm -v "${GITHUB_WORKSPACE}/target/${TARGET}/release:/m:ro" alpine:3.20 /m/onec-form-tool --help > /dev/null
+
+  release:
+    name: release (${{ matrix.key }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, platforms]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.platforms.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+    steps:
+      # actions/checkout@v7.0.1 (запиннено по SHA)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust (stable)
+        shell: bash
+        run: |
+          command -v rustup >/dev/null || { echo "rustup not found on this runner"; exit 1; }
+          attempt=1
+          while true; do
+            if rustup toolchain install stable --profile minimal --no-self-update; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "rustup install failed after 3 attempts"; exit 1
+            fi
+            echo "rustup install failed (attempt $attempt); retry in 20s"
+            sleep 20
+            attempt=$((attempt + 1))
+          done
+          rustup default stable
+      - name: Install target and musl toolchain
+        shell: bash
+        run: |
+          rustup target add "${TARGET}"
+          if [ "${TARGET}" = "x86_64-unknown-linux-musl" ]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+          fi
+      # Swatinem/rust-cache@v2 (запиннено по SHA)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: ${{ matrix.key }}
+      - name: Check release preconditions
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match v${version}"; exit 1
+          fi
+          if [ ! -s .github/release-body.md ]; then
+            echo ".github/release-body.md is missing or empty"; exit 1
+          fi
+          if ! grep -qF "[${version}]" .github/release-body.md; then
+            echo ".github/release-body.md does not mention [${version}]"; exit 1
+          fi
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+      - name: Build release
+        shell: bash
+        run: cargo build --release --locked --target "${TARGET}"
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:VERSION
+          $archive = "onec-form-tool-$version-${{ matrix.key }}.zip"
+          $raw = "onec-form-tool-$version-${{ matrix.key }}.exe"
+          $bin = "target/${{ matrix.target }}/release/onec-form-tool.exe"
+          Compress-Archive -Path $bin -DestinationPath $archive
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$archive.sha256", "$hash  $archive`n")
+          Copy-Item $bin $raw
+          $rawHash = (Get-FileHash $raw -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$raw.sha256", "$rawHash  $raw`n")
+          Add-Content -Path $env:GITHUB_ENV -Value "ARCHIVE=$archive"
+          Add-Content -Path $env:GITHUB_ENV -Value "RAW=$raw"
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          archive="onec-form-tool-${VERSION}-${{ matrix.key }}.tar.gz"
+          raw="onec-form-tool-${VERSION}-${{ matrix.key }}"
+          tar -czf "${archive}" -C "target/${{ matrix.target }}/release" onec-form-tool
+          sha256_file() {
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$1" > "$1.sha256"
+            else
+              shasum -a 256 "$1" > "$1.sha256"
+            fi
+          }
+          sha256_file "${archive}"
+          cp "target/${{ matrix.target }}/release/onec-form-tool" "${raw}"
+          chmod +x "${raw}"
+          sha256_file "${raw}"
+          {
+            echo "ARCHIVE=${archive}"
+            echo "RAW=${raw}"
+          } >> "$GITHUB_ENV"
+      - name: Collect release files
+        id: files
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ARCHIVE:-}" ] || [ -z "${RAW:-}" ]; then
+            echo "ARCHIVE/RAW are not set"; exit 1
+          fi
+          {
+            echo "list<<EOF"
+            echo "${ARCHIVE}"
+            echo "${ARCHIVE}.sha256"
+            echo "${RAW}"
+            echo "${RAW}.sha256"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      # actions/upload-artifact@v7.0.2 (запиннено по SHA)
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.key }}
+          path: ${{ steps.files.outputs.list }}
+          if-no-files-found: error
+
+  # Публикация «всё или ничего»: леги выше ничего не пишут в GitHub Releases — они собирают
+  # файлы и отдают их workflow-артефактами. Один job скачивает полный набор, добавляет
+  # data-ассеты (bundles.json и profiles/*.v8fb с .sha256) и проверяет состав и sha256;
+  # если релиз уже полон — чистый no-op, иначе создаёт ЧЕРНОВИК, подписывает файлы
+  # GitHub-аттестациями (Sigstore), заливает в него все ассеты и публикует его отдельным
+  # действием: публично релиз появляется только целиком. При сбое недосозданный черновик
+  # удаляется (плюс страховочный шаг if: always()), конкурентные прогоны сериализуются.
+  publish-release:
+    name: publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write # OIDC для GitHub-аттестаций (Sigstore)
+      attestations: write # запись аттестаций в GitHub
+    concurrency:
+      group: publish-release-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      # gh не должен писать посторонние сообщения (update-notifier и т.п.):
+      # состояние релиза парсится из stdout API-вызовов.
+      GH_NO_UPDATE_NOTIFIER: "1"
+      NO_COLOR: "1"
+    steps:
+      # actions/checkout@v7.0.1 (запиннено по SHA)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # actions/download-artifact@v8.0.2 (запиннено по SHA)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: "*"
+          merge-multiple: true
+          path: dist
+      - name: Add data assets to dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import shutil
+
+          root = pathlib.Path(".")
+          dist = root / "dist"
+          dist.mkdir(exist_ok=True)
+          manifest_bytes = (root / "bundles.json").read_bytes()
+          manifest = json.loads(manifest_bytes.decode("utf-8"))
+          if not isinstance(manifest, dict) or manifest.get("version") != 1:
+              raise SystemExit("bundles.json: invalid version")
+          bundles = manifest.get("bundles")
+          if not isinstance(bundles, list) or not bundles:
+              raise SystemExit("bundles.json: empty bundles")
+          seen = set()
+          for entry in bundles:
+              file = entry.get("file")
+              if (
+                  not isinstance(file, str)
+                  or not file
+                  or "/" in file
+                  or "\\" in file
+                  or file in seen
+              ):
+                  raise SystemExit(f"bundles.json: bad or duplicate file {file!r}")
+              seen.add(file)
+              src = root / "profiles" / file
+              if not src.is_file():
+                  raise SystemExit(f"profiles/{file}: missing")
+              data = src.read_bytes()
+              sha = hashlib.sha256(data).hexdigest()
+              if sha != entry.get("sha256"):
+                  raise SystemExit(
+                      f"{file}: sha256 mismatch: manifest {entry.get('sha256')}, profiles {sha}"
+                  )
+              if len(data) != entry.get("size"):
+                  raise SystemExit(
+                      f"{file}: size mismatch: manifest {entry.get('size')}, profiles {len(data)}"
+                  )
+              if not str(entry.get("platform_range", "")).strip():
+                  raise SystemExit(f"{file}: platform_range is missing")
+              shutil.copyfile(src, dist / file)
+              (dist / f"{file}.sha256").write_text(
+                  f"{sha}  {file}\n", encoding="utf-8", newline="\n"
+              )
+          shutil.copyfile(root / "bundles.json", dist / "bundles.json")
+          manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+          (dist / "bundles.json.sha256").write_text(
+              f"{manifest_sha}  bundles.json\n", encoding="utf-8", newline="\n"
+          )
+          PY
+      - name: Verify the complete asset set
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "tag ${GITHUB_REF_NAME} does not match v${version}"; exit 1
+          fi
+          # Список ассетов — из единого источника платформ и bundles.json.
+          expected=$(python3 .github/scripts/platforms.py names "${version}")
+          failed=0
+          for name in ${expected}; do
+            if [ ! -f "dist/${name}" ]; then echo "missing asset: ${name}"; failed=1; fi
+          done
+          expected_count=$(printf '%s' "${expected}" | grep -c .)
+          count=$(find dist -maxdepth 1 -type f | wc -l)
+          if [ "${count}" -ne "${expected_count}" ]; then echo "expected ${expected_count} files, got ${count}"; failed=1; fi
+          if [ "${failed}" -ne 0 ]; then echo "asset verification failed"; exit 1; fi
+          for f in dist/*; do
+            case "$f" in *.sha256) continue;; esac
+            want=$(cut -d' ' -f1 < "${f}.sha256")
+            got=$(sha256sum "$f" | cut -d' ' -f1)
+            if [ "${want}" != "${got}" ]; then echo "sha256 mismatch: ${f}"; failed=1; fi
+          done
+          if [ "${failed}" -ne 0 ]; then echo "asset verification failed"; exit 1; fi
+          printf '%s\n' "${expected}" > expected_names.txt
+          echo "all ${expected_count} assets verified"
+      - name: Build the release body (description + SHA256 section)
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo "### SHA256 Hashes of the release artifacts"
+            echo
+            for f in $(cd dist && ls -1 | sort); do
+              case "$f" in *.sha256) continue;; esac
+              echo "- \`$f\` — \`$(sha256sum "dist/$f" | cut -d' ' -f1)\`"
+            done
+            echo
+            echo "Суммы продублированы в файлах \`.sha256\` рядом с каждым артефактом."
+          } > hashes.md
+          cat .github/release-body.md hashes.md > body.md
+      - name: Prepare the release draft
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s expected_names.txt ]; then
+            echo "expected_names.txt is missing; aborting"; exit 1
+          fi
+          want_names=$(LC_ALL=C sort expected_names.txt | paste -sd, -)
+          # shellcheck source=.github/scripts/release-state.sh
+          source .github/scripts/release-state.sh
+          cleanup_incomplete() {
+            local state="$1"
+            case "${state}" in
+              "missing") echo "nothing to clean up (release is absent)";;
+              "ok false ${want_names}") echo "complete release left in place";;
+              "error") echo "release state unknown; not touching anything";;
+              *) echo "removing incomplete release (${state})"
+                 gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+            esac
+          }
+          state=$(release_state)
+          if [ "${state}" = "error" ]; then
+            echo "cannot determine the release state; aborting"; exit 1
+          fi
+          if [ "${state}" = "ok false ${want_names}" ]; then
+            echo "release ${GITHUB_REF_NAME} is already published with the complete asset set; nothing to do"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          if [ "${state}" != "missing" ]; then
+            echo "existing release is not the expected complete set (${state}); recreating"
+            gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes
+          fi
+          if ! gh release create "${GITHUB_REF_NAME}" \
+              -R "${GITHUB_REPOSITORY}" \
+              --draft \
+              --verify-tag \
+              --title "${GITHUB_REF_NAME} — onec-form-tool" \
+              --notes-file body.md; then
+            echo "draft creation failed"
+            cleanup_incomplete "$(release_state)"
+            exit 1
+          fi
+      # actions/attest-build-provenance@v4.2.2 (запиннено по SHA)
+      - name: Attest release artifacts
+        # Только когда релиз действительно создаётся (повторный прогон полного релиза
+        # не плодит дубли аттестаций и не падает из-за внешнего сервиса аттестаций).
+        if: success() && steps.prepare.outputs.skip != 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: dist/*
+      - name: Upload assets and publish
+        if: success() && steps.prepare.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s expected_names.txt ]; then
+            echo "expected_names.txt is missing; aborting"; exit 1
+          fi
+          want_names=$(LC_ALL=C sort expected_names.txt | paste -sd, -)
+          # shellcheck source=.github/scripts/release-state.sh
+          source .github/scripts/release-state.sh
+          cleanup_incomplete() {
+            local state="$1"
+            case "${state}" in
+              "missing") echo "nothing to clean up (release is absent)";;
+              "ok false ${want_names}") echo "complete release left in place";;
+              "error") echo "release state unknown; not touching anything";;
+              *) echo "removing incomplete release (${state})"
+                 gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+            esac
+          }
+          if ! gh release upload "${GITHUB_REF_NAME}" dist/* -R "${GITHUB_REPOSITORY}"; then
+            echo "asset upload failed"
+            cleanup_incomplete "$(release_state)"
+            exit 1
+          fi
+          if ! gh release edit "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --draft=false; then
+            echo "publishing failed"
+            cleanup_incomplete "$(release_state)"
+            exit 1
+          fi
+          echo "release ${GITHUB_REF_NAME} published with the full asset set"
+      - name: Cleanup after failure or cancellation
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # На успехе это no-op (релиз полный и опубликованный). Убирает только черновик или
+          # неполный релиз после сбоя, отмены или убийства раннера.
+          if [ ! -s expected_names.txt ]; then
+            echo "expected_names.txt is missing; not touching the release"; exit 0
+          fi
+          want_names=$(LC_ALL=C sort expected_names.txt | paste -sd, -)
+          # shellcheck source=.github/scripts/release-state.sh
+          source .github/scripts/release-state.sh
+          state=$(release_state)
+          case "${state}" in
+            "missing"|"error") echo "nothing to clean up (${state})";;
+            "ok false ${want_names}") echo "complete release left in place";;
+            *) echo "removing leftover draft/partial release (${state})"
+               gh release delete "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --yes || true;;
+          esac

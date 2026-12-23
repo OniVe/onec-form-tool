@@ -2891,18 +2891,17 @@ fn assemble_bundle(manifest: &Manifest, payload: &[u8]) -> Result<Vec<u8>, Strin
     Ok(out)
 }
 
+type EncodedProfilesLayout = (
+    Vec<ManifestProfile>,
+    Vec<ManifestOverlay>,
+    Vec<ManifestSection>,
+    Vec<u8>,
+);
+
 fn encode_profiles_layout(
     profiles: &[PlatformProfile],
     bundle_range: &PlatformRange,
-) -> Result<
-    (
-        Vec<ManifestProfile>,
-        Vec<ManifestOverlay>,
-        Vec<ManifestSection>,
-        Vec<u8>,
-    ),
-    String,
-> {
+) -> Result<EncodedProfilesLayout, String> {
     if profiles.is_empty() {
         return Err("V8FB: нельзя собрать бандл без профилей".into());
     }
@@ -3514,7 +3513,7 @@ fn compile_profile_named(
             let mut form_paths = Vec::new();
             if let Some(arr) = entry.get("form_paths").and_then(Value::as_array) {
                 for p in arr {
-                    if let Some(fp) = p.as_str().and_then(&parse_form_path) {
+                    if let Some(fp) = p.as_str().and_then(parse_form_path) {
                         form_paths.push(fp);
                     }
                 }
@@ -3528,7 +3527,7 @@ fn compile_profile_named(
                         let Some(path) = pair
                             .first()
                             .and_then(Value::as_str)
-                            .and_then(&parse_form_path)
+                            .and_then(parse_form_path)
                         else {
                             continue;
                         };
@@ -3968,9 +3967,7 @@ pub fn compile_range_bundle_from_data(
             .get("PDFDocumentField")
             .and_then(|m| m.get("Title"))
             .is_none()
-        || p21.oracle_props["InputField"]
-            .get("MultipleValuesBackColor")
-            .is_some()
+        || p21.oracle_props["InputField"].contains_key("MultipleValuesBackColor")
     {
         return Err("V8FB: диапазонный бандл: профиль 8.3.21 разрешился неверно".into());
     }
@@ -5560,16 +5557,14 @@ mod tests {
                 .is_subset_of(&range)
         );
         assert!(
-            PlatformRange::parse("<8.3.21")
+            !PlatformRange::parse("<8.3.21")
                 .unwrap()
                 .is_subset_of(&range)
-                == false
         );
         assert!(
-            PlatformRange::parse(">=8.3.20")
+            !PlatformRange::parse(">=8.3.20")
                 .unwrap()
                 .is_subset_of(&range)
-                == false
         );
         assert!(
             PlatformRange::parse("=8.3.20")

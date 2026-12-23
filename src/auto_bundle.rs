@@ -364,12 +364,10 @@ pub fn ensure_bundle(options: &AutoOptions<'_>) -> Result<PathBuf, String> {
 
     // 3. Файл уже есть в кэше и валиден по sha256/размеру относительно свежего
     //    манифеста — использовать без скачивания.
-    if !options.refresh {
-        if matches!(check_cache_entry(&bundle_path, entry)?, CacheCheck::Valid) {
-            save_cache_file(cache_dir, MANIFEST_FILE, &bytes, None, &manifest_desc)?;
-            save_source_file(cache_dir, &source_key)?;
-            return Ok(bundle_path);
-        }
+    if !options.refresh && matches!(check_cache_entry(&bundle_path, entry)?, CacheCheck::Valid) {
+        save_cache_file(cache_dir, MANIFEST_FILE, &bytes, None, &manifest_desc)?;
+        save_source_file(cache_dir, &source_key)?;
+        return Ok(bundle_path);
     }
 
     // 4. Скачать во временный файл, проверить размер и sha256, атомарно

@@ -40,6 +40,9 @@ Apache-2.0 ([LICENSE-MIT](../LICENSE-MIT), [LICENSE-APACHE](../LICENSE-APACHE)).
 
 Манифест `bundles.json` в корне содержит `sha256` и `size` релизных бандлов
 из `profiles/`. После пересборки бандлов обновите манифест и таблицу выше.
+При публикации тега `vX.Y.Z` workflow прикладывает к GitHub Release
+`bundles.json` и оба файла `profiles/*.v8fb` вместе с `.sha256` и
+аттестациями происхождения.
 
 ## Лицензии
 
