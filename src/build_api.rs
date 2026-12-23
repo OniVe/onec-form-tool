@@ -373,17 +373,26 @@ fn normalize_path_for_compare(path: &Path) -> PathBuf {
     if let Ok(canonical) = std::fs::canonicalize(path) {
         return canonical;
     }
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
-        let parent = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
-        if let Ok(canonical_parent) = std::fs::canonicalize(parent) {
-            return canonical_parent.join(name);
+    let lexical = auto_bundle::lexical_normalize_path(path);
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = lexical.as_path();
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(current) {
+            let mut out = canonical;
+            for name in suffix.iter().rev() {
+                out.push(name);
+            }
+            return auto_bundle::lexical_normalize_path(&out);
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                suffix.push(name.to_os_string());
+                current = parent;
+            }
+            _ => break,
         }
     }
-    auto_bundle::lexical_normalize_path(path)
+    lexical
 }
 
 /// Сравнение путей с канонизацией/лексической нормализацией и
@@ -391,16 +400,13 @@ fn normalize_path_for_compare(path: &Path) -> PathBuf {
 fn same_path(a: &Path, b: &Path) -> bool {
     let na = auto_bundle::strip_verbatim_prefix(&normalize_path_for_compare(a).to_string_lossy());
     let nb = auto_bundle::strip_verbatim_prefix(&normalize_path_for_compare(b).to_string_lossy());
-    if na == nb {
-        return true;
-    }
     #[cfg(windows)]
     {
         na.to_lowercase() == nb.to_lowercase()
     }
     #[cfg(not(windows))]
     {
-        false
+        na == nb
     }
 }
 
@@ -409,11 +415,9 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// разделителя, регистронезависимо на Windows.
 fn normalized_compare_path(path: &Path) -> String {
     let normalized = normalize_path_for_compare(path);
-    let mut text = auto_bundle::strip_verbatim_prefix(&normalized.to_string_lossy());
+    let text = auto_bundle::strip_verbatim_prefix(&normalized.to_string_lossy());
     #[cfg(windows)]
-    {
-        text = text.to_lowercase();
-    }
+    let text = text.to_lowercase();
     let trimmed = text.trim_end_matches(['/', '\\']);
     if trimmed.is_empty() {
         text
@@ -479,6 +483,19 @@ mod tests {
             &cache.join("out").join("x.epf"),
             &cache
         ));
+        // Нормализация несуществующего вложенного пути согласована с
+        // нормализацией ближайшего существующего предка.
+        assert_eq!(
+            normalize_path_for_compare(&cache.join("out").join("x.epf")),
+            normalize_path_for_compare(&cache).join("out").join("x.epf")
+        );
+        assert_eq!(
+            normalize_path_for_compare(&cache.join("a").join("b").join("x.epf")),
+            normalize_path_for_compare(&cache)
+                .join("a")
+                .join("b")
+                .join("x.epf")
+        );
         assert!(same_or_inside_path(
             &dir.join("cache").join("missing").join("..").join("x.epf"),
             &cache
