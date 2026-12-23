@@ -329,7 +329,7 @@ pub fn ensure_bundle(options: &AutoOptions<'_>) -> Result<PathBuf, String> {
     // после успешной загрузки .source будет создан/обновлён.
     let source_mismatch = options.bundle_url_explicit
         && match stored_source.as_deref() {
-            Some(stored) => normalize_stored_source_key(stored) != source_key,
+            Some(stored) => !source.matches_stored_key(stored, &source_key),
             None => true,
         };
 
@@ -762,12 +762,32 @@ impl Source {
 
     /// Ключ источника для служебного файла кэша `<cache>/.source`.
     /// Для локального каталога ключ стабилен и не зависит от существования
-    /// каталога: при возможности canonicalize, иначе лексическая нормализация
-    /// (абсолютный путь, очистка `.`/`..`) без verbatim-префикса Windows.
+    /// каталога: canonicalize ближайшего существующего предка с лексическим
+    /// добавлением остатка (без verbatim-префикса Windows).
     fn key(&self) -> String {
         match self {
             Source::Http(base) => base.clone(),
             Source::Local(dir) => local_source_key(dir),
+        }
+    }
+
+    /// Совпадает ли сохранённый в `.source` ключ с ключом этого источника.
+    /// На Windows локальные пути сравниваются регистронезависимо; HTTP URL —
+    /// строково (регистр пути URL значим).
+    fn matches_stored_key(&self, stored: &str, key: &str) -> bool {
+        let stored = normalize_stored_source_key(stored);
+        match self {
+            Source::Http(_) => stored == key,
+            Source::Local(_) => {
+                #[cfg(windows)]
+                {
+                    stored.to_lowercase() == key.to_lowercase()
+                }
+                #[cfg(not(windows))]
+                {
+                    stored == key
+                }
+            }
         }
     }
 
@@ -829,11 +849,39 @@ pub(crate) fn lexical_normalize_path(path: &Path) -> PathBuf {
     out
 }
 
+/// Нормализация пути для сравнения/ключа: canonicalize существующего пути,
+/// иначе лексическая нормализация + подъём по предкам до ближайшего
+/// канонизируемого, добавление оставшихся компонентов и повторная лексическая
+/// нормализация (устойчиво к short 8.3-путям Windows). Для относительных
+/// путей без существующих предков — лексический fallback.
+pub(crate) fn normalize_path_for_compare(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    let lexical = lexical_normalize_path(path);
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = lexical.as_path();
+    loop {
+        if let Ok(canonical) = fs::canonicalize(current) {
+            let mut out = canonical;
+            for name in suffix.iter().rev() {
+                out.push(name);
+            }
+            return lexical_normalize_path(&out);
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
+                suffix.push(name.to_os_string());
+                current = parent;
+            }
+            _ => break,
+        }
+    }
+    lexical
+}
+
 fn local_source_key(dir: &Path) -> String {
-    let normalized = match fs::canonicalize(dir) {
-        Ok(canonical) => lexical_normalize_path(&canonical),
-        Err(_) => lexical_normalize_path(dir),
-    };
+    let normalized = normalize_path_for_compare(dir);
     strip_verbatim_prefix(&normalized.to_string_lossy())
 }
 
@@ -1516,6 +1564,52 @@ mod tests {
         let err = read_file_limited(&path, 10).unwrap_err();
         assert!(err.contains("лимит"), "{err}");
         assert_eq!(read_file_limited(&path, 11).unwrap(), b"0123456789X");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_path_for_compare_is_stable_without_existing_leaf() {
+        let dir = std::env::temp_dir().join(format!(
+            "onec-form-tool-path-normalize-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = dir.join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let expected_cache = normalize_path_for_compare(&cache);
+        let nested = cache.join("out").join("x.epf");
+        assert_eq!(
+            normalize_path_for_compare(&nested),
+            expected_cache.join("out").join("x.epf")
+        );
+        let future = dir.join("future-cache");
+        assert_eq!(
+            normalize_path_for_compare(&future.join("x.epf")),
+            normalize_path_for_compare(&future).join("x.epf")
+        );
+        // Ключ локального источника стабилен после удаления каталога и при
+        // смене регистра на Windows.
+        let publish = dir.join("publish-gone");
+        fs::create_dir_all(&publish).unwrap();
+        let before = local_source_key(&publish);
+        fs::remove_dir_all(&publish).unwrap();
+        let after = local_source_key(&publish);
+        assert_eq!(before, after);
+        assert!(!after.starts_with(r"\\?\"));
+        assert!(!Source::Local(publish.clone()).matches_stored_key(r"C:\other\path", &after));
+        let other = dir.join("publish-other-missing");
+        assert!(
+            !Source::Local(other.clone()).matches_stored_key(&after, &local_source_key(&other))
+        );
+        #[cfg(windows)]
+        {
+            let upper = dir.join("PUBLISH-GONE");
+            let upper_key = local_source_key(&upper);
+            assert!(Source::Local(upper).matches_stored_key(&after, &upper_key));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

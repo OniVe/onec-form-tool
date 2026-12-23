@@ -370,29 +370,7 @@ pub fn resolve_source(arg: &str) -> PathBuf {
 }
 
 fn normalize_path_for_compare(path: &Path) -> PathBuf {
-    if let Ok(canonical) = std::fs::canonicalize(path) {
-        return canonical;
-    }
-    let lexical = auto_bundle::lexical_normalize_path(path);
-    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
-    let mut current = lexical.as_path();
-    loop {
-        if let Ok(canonical) = std::fs::canonicalize(current) {
-            let mut out = canonical;
-            for name in suffix.iter().rev() {
-                out.push(name);
-            }
-            return auto_bundle::lexical_normalize_path(&out);
-        }
-        match (current.parent(), current.file_name()) {
-            (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
-                suffix.push(name.to_os_string());
-                current = parent;
-            }
-            _ => break,
-        }
-    }
-    lexical
+    auto_bundle::normalize_path_for_compare(path)
 }
 
 /// Сравнение путей с канонизацией/лексической нормализацией и
