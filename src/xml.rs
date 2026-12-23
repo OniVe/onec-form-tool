@@ -70,10 +70,10 @@ fn convert(n: roxmltree::Node<'_, '_>) -> XNode {
         .collect();
     let mut text = String::new();
     for c in n.children() {
-        if c.is_text() {
-            if let Some(t) = c.text() {
-                text.push_str(t);
-            }
+        if c.is_text()
+            && let Some(t) = c.text()
+        {
+            text.push_str(t);
         }
     }
     let children = n

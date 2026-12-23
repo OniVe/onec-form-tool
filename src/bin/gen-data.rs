@@ -139,10 +139,10 @@ fn is_item_body(v: &[Node]) -> bool {
 
 fn collect_items(node: &Node, out: &mut HashMap<String, Vec<Node>>) {
     if let Node::List(v) = node {
-        if is_item_body(v) {
-            if let Some(id) = v[1].as_list().and_then(|p| p.first()).and_then(node_atom) {
-                out.insert(id.to_string(), v.clone());
-            }
+        if is_item_body(v)
+            && let Some(id) = v[1].as_list().and_then(|p| p.first()).and_then(node_atom)
+        {
+            out.insert(id.to_string(), v.clone());
         }
         for child in v {
             collect_items(child, out);

@@ -336,14 +336,14 @@ pub fn ensure_bundle(options: &AutoOptions<'_>) -> Result<PathBuf, String> {
     // 1. Полностью валидный кэш (манифест + файл + sha256/размер) — без сети,
     //    даже если сервер недоступен. Явно заданный --bundle-url, отличный от
     //    сохранённого в кэше источника, делает кэш недействительным для запуска.
-    if !options.refresh && !source_mismatch {
-        if let Some(manifest) = &cached_manifest {
-            if let Ok(entry) = manifest.select(&target) {
-                let path = cache_dir.join(&entry.file);
-                if matches!(check_cache_entry(&path, entry)?, CacheCheck::Valid) {
-                    return Ok(path);
-                }
-            }
+    if !options.refresh
+        && !source_mismatch
+        && let Some(manifest) = &cached_manifest
+        && let Ok(entry) = manifest.select(&target)
+    {
+        let path = cache_dir.join(&entry.file);
+        if matches!(check_cache_entry(&path, entry)?, CacheCheck::Valid) {
+            return Ok(path);
         }
     }
 
@@ -390,15 +390,15 @@ pub fn ensure_bundle(options: &AutoOptions<'_>) -> Result<PathBuf, String> {
             cache_dir.display()
         ));
     }
-    if let Some(expected_size) = entry.size {
-        if bundle_bytes.len() as u64 != expected_size {
-            return Err(format!(
-                "размер бандла '{}' не совпал: ожидался {expected_size} байт, получен {} байт (источник: {file_desc}); кэш {} не изменён; проверьте манифест/источник и повторите с --refresh",
-                safe_text(&entry.file),
-                bundle_bytes.len(),
-                cache_dir.display()
-            ));
-        }
+    if let Some(expected_size) = entry.size
+        && bundle_bytes.len() as u64 != expected_size
+    {
+        return Err(format!(
+            "размер бандла '{}' не совпал: ожидался {expected_size} байт, получен {} байт (источник: {file_desc}); кэш {} не изменён; проверьте манифест/источник и повторите с --refresh",
+            safe_text(&entry.file),
+            bundle_bytes.len(),
+            cache_dir.display()
+        ));
     }
     save_cache_file(
         cache_dir,
@@ -474,10 +474,10 @@ fn check_cache_entry(path: &Path, entry: &ManifestEntry) -> Result<CacheCheck, S
     if !sha256_hex(&bytes).eq_ignore_ascii_case(&entry.sha256) {
         return Ok(CacheCheck::Invalid);
     }
-    if let Some(expected_size) = entry.size {
-        if bytes.len() as u64 != expected_size {
-            return Ok(CacheCheck::Invalid);
-        }
+    if let Some(expected_size) = entry.size
+        && bytes.len() as u64 != expected_size
+    {
+        return Ok(CacheCheck::Invalid);
     }
     Ok(CacheCheck::Valid)
 }
@@ -605,15 +605,15 @@ fn use_offline(
             actual
         ));
     }
-    if let Some(expected_size) = entry.size {
-        if bytes.len() as u64 != expected_size {
-            return Err(format!(
-                "авто-режим: --offline, бандл '{}' в кэше {} имеет размер {} байт, ожидался {expected_size} байт (sha256 совпал); пересоберите без --offline (или с --refresh) либо укажите --cache-dir",
-                safe_text(&entry.file),
-                bundle_path.display(),
-                bytes.len()
-            ));
-        }
+    if let Some(expected_size) = entry.size
+        && bytes.len() as u64 != expected_size
+    {
+        return Err(format!(
+            "авто-режим: --offline, бандл '{}' в кэше {} имеет размер {} байт, ожидался {expected_size} байт (sha256 совпал); пересоберите без --offline (или с --refresh) либо укажите --cache-dir",
+            safe_text(&entry.file),
+            bundle_path.display(),
+            bytes.len()
+        ));
     }
     Ok(bundle_path)
 }
@@ -887,12 +887,11 @@ fn http_get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         .get("content-length")
         .and_then(|value| value.to_str().ok())
         .and_then(|text| text.trim().parse::<u64>().ok())
+        && length > limit
     {
-        if length > limit {
-            return Err(format!(
-                "размер ответа {url} ({length} байт) превышает лимит {limit} байт"
-            ));
-        }
+        return Err(format!(
+            "размер ответа {url} ({length} байт) превышает лимит {limit} байт"
+        ));
     }
     let bytes = response
         .body_mut()

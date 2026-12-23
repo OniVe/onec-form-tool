@@ -251,10 +251,10 @@ fn is_item_body(v: &[Node]) -> bool {
 
 fn collect_items(node: &Node, out: &mut BTreeMap<String, Vec<Node>>) {
     if let Node::List(v) = node {
-        if is_item_body(v) {
-            if let Some(id) = v[1].as_list().and_then(|p| p.first()).and_then(node_atom) {
-                out.insert(id.to_string(), v.clone());
-            }
+        if is_item_body(v)
+            && let Some(id) = v[1].as_list().and_then(|p| p.first()).and_then(node_atom)
+        {
+            out.insert(id.to_string(), v.clone());
         }
         for c in v {
             collect_items(c, out);
@@ -265,20 +265,17 @@ fn collect_items(node: &Node, out: &mut BTreeMap<String, Vec<Node>>) {
 fn collect_classes(node: &Node, out: &mut BTreeMap<String, String>) {
     if let Node::List(v) = node {
         for w in v.windows(2) {
-            if let Node::Atom(cls) = &w[0] {
-                if cls.len() == 36 && cls.contains('-') {
-                    if let Node::List(body) = &w[1] {
-                        if is_item_body(body) {
-                            if let Some(id) = body[1]
-                                .as_list()
-                                .and_then(|p| p.first())
-                                .and_then(node_atom)
-                            {
-                                out.insert(id.to_string(), cls.clone());
-                            }
-                        }
-                    }
-                }
+            if let Node::Atom(cls) = &w[0]
+                && cls.len() == 36
+                && cls.contains('-')
+                && let Node::List(body) = &w[1]
+                && is_item_body(body)
+                && let Some(id) = body[1]
+                    .as_list()
+                    .and_then(|p| p.first())
+                    .and_then(node_atom)
+            {
+                out.insert(id.to_string(), cls.clone());
             }
         }
         for c in v {
@@ -528,12 +525,11 @@ fn learn_baseline(dir: &Path, data_dir: &Path) -> Result<(), String> {
             .child("ChildItems")
             .and_then(|ci| ci.children.iter().find(|c| c.local == "InputField"))
             .and_then(|c| c.attr("id"))
+            && let Some(input_body) = bodies.get(input_id).and_then(|b| b.get(52))
         {
-            if let Some(input_body) = bodies.get(input_id).and_then(|b| b.get(52)) {
-                let mut s = String::new();
-                compact(input_body, &mut s);
-                standard_templates.insert("ExtendedTooltip".to_string(), json!(s));
-            }
+            let mut s = String::new();
+            compact(input_body, &mut s);
+            standard_templates.insert("ExtendedTooltip".to_string(), json!(s));
         }
         let tail_len = if is_459 {
             36
@@ -1734,11 +1730,12 @@ fn learn_props(dir: &Path, catalog_path: &Path, data_dir: &Path) -> Result<(), S
                 .and_then(|p| p.get("type"))
                 .and_then(Value::as_str)
                 .is_some_and(|t| t.ends_with("AdjustableBoolean"));
-            if is_roles && body.len() == base.len() + 1 {
-                if let Some(k) = find_insert_at(base, body, name_idx) {
-                    roles_insert.insert(prop.clone(), k);
-                    continue;
-                }
+            if is_roles
+                && body.len() == base.len() + 1
+                && let Some(k) = find_insert_at(base, body, name_idx)
+            {
+                roles_insert.insert(prop.clone(), k);
+                continue;
             }
             // Свойства-элементы "мешка" Table меняют длину тела: платформа вставляет
             // пары (ключ, значение) после позиции 54. Извлекаем их из нового тела.
@@ -1749,23 +1746,24 @@ fn learn_props(dir: &Path, catalog_path: &Path, data_dir: &Path) -> Result<(), S
                         Node::Atom(s) => s.parse::<usize>().ok(),
                         _ => None,
                     };
-                    if let Some(k) = k {
-                        if k > 0 && body.len() == base.len() + 2 * k {
-                            let mut pairs = Vec::new();
-                            for i in 0..k {
-                                let mut key = String::new();
-                                compact(&body[55 + 2 * i], &mut key);
-                                let key = key.trim_matches('"').to_string();
-                                let mut val = String::new();
-                                compact(&body[55 + 2 * i + 1], &mut val);
-                                pairs.push((key, val));
-                            }
-                            bag_prop
-                                .entry((prop.clone(), kind.clone()))
-                                .or_default()
-                                .insert(value.clone(), pairs);
-                            continue;
+                    if let Some(k) = k
+                        && k > 0
+                        && body.len() == base.len() + 2 * k
+                    {
+                        let mut pairs = Vec::new();
+                        for i in 0..k {
+                            let mut key = String::new();
+                            compact(&body[55 + 2 * i], &mut key);
+                            let key = key.trim_matches('"').to_string();
+                            let mut val = String::new();
+                            compact(&body[55 + 2 * i + 1], &mut val);
+                            pairs.push((key, val));
                         }
+                        bag_prop
+                            .entry((prop.clone(), kind.clone()))
+                            .or_default()
+                            .insert(value.clone(), pairs);
+                        continue;
                     }
                 }
             }
@@ -1836,20 +1834,18 @@ fn learn_props(dir: &Path, catalog_path: &Path, data_dir: &Path) -> Result<(), S
                 let mut event_data = Map::new();
                 for (value, changes) in &vals {
                     for (path, raw) in changes {
-                        if let Ok(node) = brace::parse(raw) {
-                            if let Some(list) = node.as_list() {
-                                if let Some(guid) = list
-                                    .get(1)
-                                    .and_then(node_atom)
-                                    .filter(|s| s.len() == 36 && s.contains('-'))
-                                {
-                                    let mut obj = Map::new();
-                                    obj.insert("path".into(), json!(path));
-                                    obj.insert("guid".into(), json!(guid));
-                                    event_data.insert(value.clone(), Value::Object(obj));
-                                    break;
-                                }
-                            }
+                        if let Ok(node) = brace::parse(raw)
+                            && let Some(list) = node.as_list()
+                            && let Some(guid) = list
+                                .get(1)
+                                .and_then(node_atom)
+                                .filter(|s| s.len() == 36 && s.contains('-'))
+                        {
+                            let mut obj = Map::new();
+                            obj.insert("path".into(), json!(path));
+                            obj.insert("guid".into(), json!(guid));
+                            event_data.insert(value.clone(), Value::Object(obj));
+                            break;
                         }
                     }
                 }
@@ -2028,10 +2024,10 @@ fn learn_props(dir: &Path, catalog_path: &Path, data_dir: &Path) -> Result<(), S
                 for i in 0..n {
                     let guid = evs.get(1 + 2 * i).and_then(node_atom);
                     let handler = evs.get(2 + 2 * i).and_then(node_str);
-                    if let (Some(guid), Some(h)) = (guid, handler) {
-                        if let Some(name) = h.strip_prefix("H_") {
-                            events_map.insert(name.to_string(), guid.to_string());
-                        }
+                    if let (Some(guid), Some(h)) = (guid, handler)
+                        && let Some(name) = h.strip_prefix("H_")
+                    {
+                        events_map.insert(name.to_string(), guid.to_string());
                     }
                 }
             }
@@ -2295,34 +2291,31 @@ fn learn_props(dir: &Path, catalog_path: &Path, data_dir: &Path) -> Result<(), S
     complete_catalog_props(&mut contexts, obj_types);
     std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     let mut out_name = "oracle_props_449.json";
-    if let Ok(epf) = container::read_epf(&dir.join("FormProps/out.epf")) {
-        if let Some(entry) = epf
+    if let Ok(epf) = container::read_epf(&dir.join("FormProps/out.epf"))
+        && let Some(entry) = epf
             .iter()
             .find(|e| e.name.ends_with(".0") && e.data.starts_with(&[0xef, 0xbb, 0xbf, b'{', b'4']))
+        && let Ok(form0) =
+            brace::parse(std::str::from_utf8(&entry.data).map_err(|e| e.to_string())?)
+    {
+        if form0
+            .as_list()
+            .and_then(|l| l.get(1))
+            .and_then(Node::as_list)
+            .and_then(|p| p.first())
+            .and_then(node_atom)
+            == Some("50")
         {
-            if let Ok(form0) =
-                brace::parse(std::str::from_utf8(&entry.data).map_err(|e| e.to_string())?)
-            {
-                if form0
-                    .as_list()
-                    .and_then(|l| l.get(1))
-                    .and_then(Node::as_list)
-                    .and_then(|p| p.first())
-                    .and_then(node_atom)
-                    == Some("50")
-                {
-                    out_name = "oracle_props_450.json";
-                } else if form0
-                    .as_list()
-                    .and_then(|l| l.get(1))
-                    .and_then(Node::as_list)
-                    .and_then(|p| p.first())
-                    .and_then(node_atom)
-                    == Some("59")
-                {
-                    out_name = "oracle_props_459.json";
-                }
-            }
+            out_name = "oracle_props_450.json";
+        } else if form0
+            .as_list()
+            .and_then(|l| l.get(1))
+            .and_then(Node::as_list)
+            .and_then(|p| p.first())
+            .and_then(node_atom)
+            == Some("59")
+        {
+            out_name = "oracle_props_459.json";
         }
     }
     let path = data_dir.join(out_name);
@@ -3088,14 +3081,13 @@ fn learn_command_map(dir: &Path, data_dir: &Path) -> Result<(), String> {
                     if a == b {
                         continue;
                     }
-                    if let Some(l) = b.as_list() {
-                        if l.len() == 2 {
-                            if let Some(g) = node_atom(&l[1]) {
-                                if g.len() == 36 && g.contains('-') {
-                                    guid = Some(g.to_string());
-                                }
-                            }
-                        }
+                    if let Some(l) = b.as_list()
+                        && l.len() == 2
+                        && let Some(g) = node_atom(&l[1])
+                        && g.len() == 36
+                        && g.contains('-')
+                    {
+                        guid = Some(g.to_string());
                     }
                 }
                 if let Some(g) = guid {

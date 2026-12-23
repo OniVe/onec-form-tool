@@ -863,10 +863,10 @@ impl ProfileSelector {
                 return false;
             }
         }
-        if let Some(xml_req) = &self.xml_schema {
-            if xml_schema != xml_req.trim() {
-                return false;
-            }
+        if let Some(xml_req) = &self.xml_schema
+            && xml_schema != xml_req.trim()
+        {
+            return false;
         }
         if let Some(compat_req) = &self.compat {
             let req = compat_req.trim();
@@ -1379,22 +1379,23 @@ impl CompiledBundle {
             .as_ref()
             .and_then(|raw| Version::parse(raw.trim()).ok());
         let mut selector_errors: Vec<String> = Vec::new();
-        if let Some(raw) = &selector.platform {
-            if let Err(e) = Version::parse(raw.trim()) {
-                selector_errors.push(format!("platform: {e}"));
-            }
+        if let Some(raw) = &selector.platform
+            && let Err(e) = Version::parse(raw.trim())
+        {
+            selector_errors.push(format!("platform: {e}"));
         }
-        if let Some(raw) = &selector.xml_schema {
-            if let Err(e) = Version::parse(raw.trim()) {
-                selector_errors.push(format!("xml_schema: {e}"));
-            }
+        if let Some(raw) = &selector.xml_schema
+            && let Err(e) = Version::parse(raw.trim())
+        {
+            selector_errors.push(format!("xml_schema: {e}"));
         }
         if let Some(raw) = &selector.compat {
             let trimmed = raw.trim();
-            if trimmed != "*" && !trimmed.is_empty() {
-                if let Err(e) = Version::parse(trimmed) {
-                    selector_errors.push(format!("compat: {e}"));
-                }
+            if trimmed != "*"
+                && !trimmed.is_empty()
+                && let Err(e) = Version::parse(trimmed)
+            {
+                selector_errors.push(format!("compat: {e}"));
             }
         }
         let has_effective_fields =
@@ -1426,20 +1427,20 @@ impl CompiledBundle {
                     else {
                         continue;
                     };
-                    if let Ok(range) = PlatformRange::parse(&o.platform_range) {
-                        if range.contains(version) {
-                            active_ids.push(overlay_id.clone());
-                        }
+                    if let Ok(range) = PlatformRange::parse(&o.platform_range)
+                        && range.contains(version)
+                    {
+                        active_ids.push(overlay_id.clone());
                     }
                 }
-                if let Some((_, variant)) = variants.iter().find(|(ids, _)| ids == &active_ids) {
-                    if selector.matches_effective(
+                if let Some((_, variant)) = variants.iter().find(|(ids, _)| ids == &active_ids)
+                    && selector.matches_effective(
                         &variant.format,
                         &variant.xml_schema,
                         &variant.compat,
-                    ) {
-                        matched.push(variant);
-                    }
+                    )
+                {
+                    matched.push(variant);
                 }
             } else if !has_effective_fields {
                 // resolve_default без полей селектора: совместимое поведение —
@@ -1584,10 +1585,10 @@ pub fn load_process(path: impl AsRef<Path>) -> Result<Arc<CompiledBundle>, Strin
     let cache = PROCESS_BUNDLES.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.get(&key) {
-            if (cached.len, cached.modified, cached.prefix_sha256) == fingerprint {
-                return Ok(cached.bundle.clone());
-            }
+        if let Some(cached) = guard.get(&key)
+            && (cached.len, cached.modified, cached.prefix_sha256) == fingerprint
+        {
+            return Ok(cached.bundle.clone());
         }
     }
     let loaded = Arc::new(CompiledBundle::load_file(&key)?);
@@ -3635,12 +3636,12 @@ pub fn validate_catalog_coverage(
                 return Err(format!("у {ctx}.{prop} пустой codec"));
             }
             let cat_type = cat_props[prop].get("type").and_then(Value::as_str);
-            if let Some(cat_type) = cat_type {
-                if spec.catalog_type.as_deref() != Some(cat_type) {
-                    return Err(format!(
-                        "у {ctx}.{prop} catalog_type не совпадает с каталогом"
-                    ));
-                }
+            if let Some(cat_type) = cat_type
+                && spec.catalog_type.as_deref() != Some(cat_type)
+            {
+                return Err(format!(
+                    "у {ctx}.{prop} catalog_type не совпадает с каталогом"
+                ));
             }
         }
         catalog_prop_count += cat_names.len();

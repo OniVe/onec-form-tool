@@ -194,24 +194,24 @@ pub fn execute(request: &BuildRequest) -> Result<BuildResult, BuildError> {
             source.display()
         )));
     }
-    if let Some(config_raw) = request.config.as_deref() {
-        if !config_raw.trim().is_empty() {
-            let config_path = Path::new(config_raw);
-            if config_path.is_dir() {
-                if same_or_inside_path(&output, config_path) {
-                    return Err(BuildError::failure(format!(
-                        "output '{}' находится внутри каталога конфигурации '{}': запись результата в каталог --config запрещена",
-                        output.display(),
-                        config_path.display()
-                    )));
-                }
-            } else if same_path(&output, config_path) {
+    if let Some(config_raw) = request.config.as_deref()
+        && !config_raw.trim().is_empty()
+    {
+        let config_path = Path::new(config_raw);
+        if config_path.is_dir() {
+            if same_or_inside_path(&output, config_path) {
                 return Err(BuildError::failure(format!(
-                    "output '{}' совпадает с файлом конфигурации '{}': перезапись запрещена",
+                    "output '{}' находится внутри каталога конфигурации '{}': запись результата в каталог --config запрещена",
                     output.display(),
                     config_path.display()
                 )));
             }
+        } else if same_path(&output, config_path) {
+            return Err(BuildError::failure(format!(
+                "output '{}' совпадает с файлом конфигурации '{}': перезапись запрещена",
+                output.display(),
+                config_path.display()
+            )));
         }
     }
 

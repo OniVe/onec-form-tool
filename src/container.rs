@@ -67,7 +67,7 @@ fn read_container_impl(bytes: &[u8], decompress: bool) -> Result<Vec<Entry>, Str
         }
         let name_bytes = &desc[20..];
         let mut units = Vec::with_capacity(name_bytes.len() / 2);
-        for pair in name_bytes.chunks_exact(2) {
+        for pair in name_bytes.as_chunks::<2>().0 {
             let u = u16::from_le_bytes([pair[0], pair[1]]);
             if u == 0 {
                 break;

@@ -537,10 +537,10 @@ pub fn build_form(
     if let Some(ci) = root.child("ChildItems") {
         collect_items(ci, &mut items, &mut max_id);
     }
-    if let Some(bf) = root.child("BaseForm") {
-        if let Some(ci) = bf.child("ChildItems") {
-            collect_items(ci, &mut items, &mut max_id);
-        }
+    if let Some(bf) = root.child("BaseForm")
+        && let Some(ci) = bf.child("ChildItems")
+    {
+        collect_items(ci, &mut items, &mut max_id);
     }
     let mut b = Builder {
         profile,
@@ -571,11 +571,11 @@ pub fn build_form(
         };
         let mut nested = build_form0(&mut b, &base_root, "", true)?;
         mark_extension_pair(&mut form0, &mut nested);
-        if let Some(list) = form0.as_list_mut() {
-            if list.len() >= 10 {
-                list[8] = Node::atom("1");
-                list.insert(9, nested);
-            }
+        if let Some(list) = form0.as_list_mut()
+            && list.len() >= 10
+        {
+            list[8] = Node::atom("1");
+            list.insert(9, nested);
         }
     }
 
@@ -720,12 +720,11 @@ fn mark_extension_items(node: &mut Node, borrowed: &HashSet<String>, owner: Opti
 }
 
 fn set_extension_flag(form0: &mut Node) {
-    if let Some(list) = form0.as_list_mut() {
-        if let Some(props) = list.get_mut(1).and_then(Node::as_list_mut) {
-            if props.len() > 1 {
-                props[1] = Node::atom("3");
-            }
-        }
+    if let Some(list) = form0.as_list_mut()
+        && let Some(props) = list.get_mut(1).and_then(Node::as_list_mut)
+        && props.len() > 1
+    {
+        props[1] = Node::atom("3");
     }
 }
 
@@ -930,25 +929,24 @@ fn collect_used_value_list_columns(root: &XNode, attrs: &[AttrInfo]) -> Vec<Stri
         {
             let text = node.deep_text_trim();
             let text = text.strip_prefix('~').unwrap_or(&text);
-            if let Some((attr, field)) = text.split_once('.') {
-                if let Some(info) = attrs
+            if let Some((attr, field)) = text.split_once('.')
+                && let Some(info) = attrs
                     .iter()
                     .find(|a| a.kind == AttrKind::ValueListType && a.name == attr)
+            {
+                let id = match field {
+                    "Value" => Some("0"),
+                    "Presentation" => Some("1"),
+                    "Check" => Some("2"),
+                    "Picture" => Some("3"),
+                    _ => None,
+                };
+                if let Some(id) = id
+                    && !ids.iter().any(|x| x == id)
                 {
-                    let id = match field {
-                        "Value" => Some("0"),
-                        "Presentation" => Some("1"),
-                        "Check" => Some("2"),
-                        "Picture" => Some("3"),
-                        _ => None,
-                    };
-                    if let Some(id) = id {
-                        if !ids.iter().any(|x| x == id) {
-                            ids.push(id.to_string());
-                        }
-                    }
-                    let _ = info;
+                    ids.push(id.to_string());
                 }
+                let _ = info;
             }
         }
         for c in &node.children {
@@ -974,15 +972,15 @@ fn collect_commands(root: &XNode) -> Vec<(String, String)> {
 
 fn collect_items(node: &XNode, out: &mut HashMap<String, String>, max_id: &mut i64) {
     for c in &node.children {
-        if let Some(name) = c.attr("name") {
-            if let Some(id) = c.attr("id") {
-                if let Ok(n) = id.parse::<i64>() {
-                    if n > *max_id {
-                        *max_id = n;
-                    }
-                }
-                out.insert(name.to_string(), id.to_string());
+        if let Some(name) = c.attr("name")
+            && let Some(id) = c.attr("id")
+        {
+            if let Ok(n) = id.parse::<i64>()
+                && n > *max_id
+            {
+                *max_id = n;
             }
+            out.insert(name.to_string(), id.to_string());
         }
         collect_items(c, out, max_id);
     }
@@ -1050,10 +1048,12 @@ impl<'a> Builder<'a> {
                 if let Some(k) = spec.map.get(&txt) {
                     return parse_tok(k);
                 }
-                if ctx == "CheckBoxField" && name == "CheckBoxType" && txt == "Auto" {
-                    if let Some(k) = &spec.default_key {
-                        return parse_tok(k);
-                    }
+                if ctx == "CheckBoxField"
+                    && name == "CheckBoxType"
+                    && txt == "Auto"
+                    && let Some(k) = &spec.default_key
+                {
+                    return parse_tok(k);
                 }
                 Err(format!(
                     "форма {}: {ctx}.{name}: значение '{txt}' не поддержано",
@@ -1309,11 +1309,10 @@ impl<'a> Builder<'a> {
             }
             let oracle = self.profile.oracle_props.get(ctx).and_then(|m| {
                 let primary = m.get(tag);
-                if primary.is_some_and(|op| op.kind == "attr") {
-                    if let Some(elem_dup) = m.get(&format!("{tag}1")).filter(|op| op.kind == "elem")
-                    {
-                        return Some(elem_dup);
-                    }
+                if primary.is_some_and(|op| op.kind == "attr")
+                    && let Some(elem_dup) = m.get(&format!("{tag}1")).filter(|op| op.kind == "elem")
+                {
+                    return Some(elem_dup);
                 }
                 primary
             });
@@ -1379,11 +1378,11 @@ impl<'a> Builder<'a> {
                 } else {
                     self.encode_simple(ctx, tag, spec, c)?
                 };
-                if let Some(path) = &spec.path {
-                    if let Some(key) = bag_key(path) {
-                        bag.push((key, value));
-                        continue;
-                    }
+                if let Some(path) = &spec.path
+                    && let Some(key) = bag_key(path)
+                {
+                    bag.push((key, value));
+                    continue;
                 }
                 self.set_prop_path(body, spec, value, ctx, tag)?;
                 continue;
@@ -3481,38 +3480,38 @@ impl<'a> Builder<'a> {
                 && user.as_deref() == Some(id)
         };
         let filter = list_settings.and_then(|ls| ls.child("filter"));
-        if let Some(filter) = filter {
-            if !default_doc(Some(filter), "dfcece9d-5077-440b-b6b3-45a5cb4538eb") {
-                let body = serialize_settings_children(filter, NS_SETTINGS, "filter");
-                push(
-                    "Filter",
-                    embedded_doc(FILTER_DOC_GUID, &xml_doc("Filter", &body)),
-                );
-            }
+        if let Some(filter) = filter
+            && !default_doc(Some(filter), "dfcece9d-5077-440b-b6b3-45a5cb4538eb")
+        {
+            let body = serialize_settings_children(filter, NS_SETTINGS, "filter");
+            push(
+                "Filter",
+                embedded_doc(FILTER_DOC_GUID, &xml_doc("Filter", &body)),
+            );
         }
         let order = list_settings.and_then(|ls| ls.child("order"));
-        if let Some(order) = order {
-            if !default_doc(Some(order), "88619765-ccb3-46c6-ac52-38e9c992ebd4") {
-                let body = serialize_settings_children(order, NS_SETTINGS, "order");
-                push(
-                    "Order",
-                    embedded_doc(ORDER_DOC_GUID, &xml_doc("Order", &body)),
-                );
-            }
+        if let Some(order) = order
+            && !default_doc(Some(order), "88619765-ccb3-46c6-ac52-38e9c992ebd4")
+        {
+            let body = serialize_settings_children(order, NS_SETTINGS, "order");
+            push(
+                "Order",
+                embedded_doc(ORDER_DOC_GUID, &xml_doc("Order", &body)),
+            );
         }
         let appearance = list_settings.and_then(|ls| ls.child("conditionalAppearance"));
-        if let Some(appearance) = appearance {
-            if !default_doc(Some(appearance), "b75fecce-942b-4aed-abc9-e6a02e460fb3") {
-                let body =
-                    serialize_settings_children(appearance, NS_SETTINGS, "conditionalAppearance");
-                push(
-                    "Appearance",
-                    embedded_doc(
-                        APPEARANCE_DOC_GUID,
-                        &xml_doc("ConditionalAppearance", &body),
-                    ),
-                );
-            }
+        if let Some(appearance) = appearance
+            && !default_doc(Some(appearance), "b75fecce-942b-4aed-abc9-e6a02e460fb3")
+        {
+            let body =
+                serialize_settings_children(appearance, NS_SETTINGS, "conditionalAppearance");
+            push(
+                "Appearance",
+                embedded_doc(
+                    APPEARANCE_DOC_GUID,
+                    &xml_doc("ConditionalAppearance", &body),
+                ),
+            );
         }
         let group_items: Vec<&XNode> = list_settings
             .into_iter()
@@ -3636,10 +3635,11 @@ impl<'a> Builder<'a> {
         if text.is_empty() || text == "0" {
             return Ok(Node::List(vec![Node::atom("0")]));
         }
-        if let Some(uuid) = text.strip_prefix("0:") {
-            if uuid.len() == 36 && uuid.contains('-') {
-                return Ok(Node::List(vec![Node::atom("0"), Node::atom(uuid)]));
-            }
+        if let Some(uuid) = text.strip_prefix("0:")
+            && uuid.len() == 36
+            && uuid.contains('-')
+        {
+            return Ok(Node::List(vec![Node::atom("0"), Node::atom(uuid)]));
         }
         if let Some(name) = text.strip_prefix("Form.Command.") {
             let id = self
@@ -4135,10 +4135,10 @@ impl<'a> Builder<'a> {
 
     fn apply_report_form_props(&self, props: &mut [Node], root: &XNode) -> Result<(), String> {
         let set_code = |props: &mut [Node], idx: usize, code: &str| {
-            if let Some(Node::List(l)) = props.get_mut(idx) {
-                if l.len() > 2 {
-                    l[2] = Node::atom(code);
-                }
+            if let Some(Node::List(l)) = props.get_mut(idx)
+                && l.len() > 2
+            {
+                l[2] = Node::atom(code);
             }
         };
         if let Some(el) = root.child("ReportFormType") {
@@ -4947,10 +4947,10 @@ impl<'a> Builder<'a> {
                     } else {
                         "УправлениеПоиском"
                     };
-                    if let Some(list) = nb.as_list_mut() {
-                        if list.len() > 24 {
-                            list[24] = Node::string(format!("{name}{suffix}"));
-                        }
+                    if let Some(list) = nb.as_list_mut()
+                        && list.len() > 24
+                    {
+                        list[24] = Node::string(format!("{name}{suffix}"));
                     }
                     body[pos] = nb;
                 }
@@ -4981,10 +4981,10 @@ impl<'a> Builder<'a> {
                 kids.push(self.build_item(c, Some(tag))?);
             }
             insert_children(&mut body, at, &kids)?;
-        } else if let Some(at) = children_at {
-            if at < body.len() {
-                body[at] = Node::atom("0");
-            }
+        } else if let Some(at) = children_at
+            && at < body.len()
+        {
+            body[at] = Node::atom("0");
         }
         // Вложенное свойство Table у элемента.
         // 4/50: XML — прямой <Table> или <PredefinedChildItems><Table>;
@@ -5002,18 +5002,18 @@ impl<'a> Builder<'a> {
             .child("PredefinedChildItems")
             .and_then(|p| p.child("Table"));
         let nested_table = if self.layout_codec == FormLayoutCodec::V4_59 {
-            if let Some(predef) = node.child("PredefinedChildItems") {
-                if !predef.children.is_empty() || !predef.deep_text_trim().is_empty() {
-                    let child = predef
-                        .children
-                        .first()
-                        .map(|c| c.local.as_str())
-                        .unwrap_or("<text>");
-                    return Err(format!(
-                        "форма {}: PredefinedChildItems.{child} у '{tag}' не поддержан платформой 8.5.4 (отбрасывается загрузчиком; fail-closed)",
-                        self.desc.name
-                    ));
-                }
+            if let Some(predef) = node.child("PredefinedChildItems")
+                && (!predef.children.is_empty() || !predef.deep_text_trim().is_empty())
+            {
+                let child = predef
+                    .children
+                    .first()
+                    .map(|c| c.local.as_str())
+                    .unwrap_or("<text>");
+                return Err(format!(
+                    "форма {}: PredefinedChildItems.{child} у '{tag}' не поддержан платформой 8.5.4 (отбрасывается загрузчиком; fail-closed)",
+                    self.desc.name
+                ));
             }
             direct_nested_table
         } else {
@@ -5084,14 +5084,14 @@ impl<'a> Builder<'a> {
                 ));
             }
             let mut nested_table = self.build_item(table_node, Some(tag))?;
-            if table_node.child("DataPath").is_none() {
-                if let Some(list) = nested_table.body.as_list_mut() {
-                    if list.len() > 11 && body.len() > 11 {
-                        // Платформа наследует DataPath родительского поля
-                        // вложенной таблице, если он не задан явно.
-                        list[11] = body[11].clone();
-                    }
-                }
+            if table_node.child("DataPath").is_none()
+                && let Some(list) = nested_table.body.as_list_mut()
+                && list.len() > 11
+                && body.len() > 11
+            {
+                // Платформа наследует DataPath родительского поля
+                // вложенной таблице, если он не задан явно.
+                list[11] = body[11].clone();
             }
             if self.layout_codec == FormLayoutCodec::V4_59
                 && table_node.child("ShowCommandBar").is_none()

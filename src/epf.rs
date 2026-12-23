@@ -212,12 +212,11 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
     if !aux_form_ref.is_empty() {
         return Err("AuxiliaryForm пока не поддержана".into());
     }
-    if is_report {
-        if let Some(schema) = props.child("MainDataCompositionSchema") {
-            if !schema.deep_text_trim().is_empty() {
-                return Err("ExternalReport.MainDataCompositionSchema пока не поддержан".into());
-            }
-        }
+    if is_report
+        && let Some(schema) = props.child("MainDataCompositionSchema")
+        && !schema.deep_text_trim().is_empty()
+    {
+        return Err("ExternalReport.MainDataCompositionSchema пока не поддержан".into());
     }
     let mut form_names = Vec::new();
     if let Some(children) = obj.child("ChildObjects") {
@@ -268,12 +267,12 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
                 desc_path.display()
             ));
         }
-        if let Some(ft) = fprops.child("FormType") {
-            if ft.deep_text_trim() != "Managed" {
-                return Err(format!(
-                    "форма {fname}: поддержаны только управляемые формы"
-                ));
-            }
+        if let Some(ft) = fprops.child("FormType")
+            && ft.deep_text_trim() != "Managed"
+        {
+            return Err(format!(
+                "форма {fname}: поддержаны только управляемые формы"
+            ));
         }
         let desc = FormDescriptor {
             uuid: fuuid.clone(),

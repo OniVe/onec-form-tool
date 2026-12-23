@@ -184,19 +184,19 @@ fn write_node(node: &Node, out: &mut String) {
             out.push('"');
         }
         Node::Atom(s) => {
-            if let Some(b64) = s.strip_prefix("#base64:") {
-                if b64.len() > 64 {
-                    let _ = write!(out, "#base64:{}", &b64[..64]);
-                    let mut rest = &b64[64..];
-                    while !rest.is_empty() {
-                        let n = 64.min(rest.len());
-                        // 1С переносит длинные base64-строки через CR CR LF.
-                        out.push_str("\r\r\n");
-                        out.push_str(&rest[..n]);
-                        rest = &rest[n..];
-                    }
-                    return;
+            if let Some(b64) = s.strip_prefix("#base64:")
+                && b64.len() > 64
+            {
+                let _ = write!(out, "#base64:{}", &b64[..64]);
+                let mut rest = &b64[64..];
+                while !rest.is_empty() {
+                    let n = 64.min(rest.len());
+                    // 1С переносит длинные base64-строки через CR CR LF.
+                    out.push_str("\r\r\n");
+                    out.push_str(&rest[..n]);
+                    rest = &rest[n..];
                 }
+                return;
             }
             out.push_str(s);
         }
