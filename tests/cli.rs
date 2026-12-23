@@ -96,8 +96,12 @@ fn onec_form_tool_help_exits_zero_and_usage_errors_exit_two() {
         assert!(help.contains("ONEC_FORM_BUNDLE"), "{help}");
         assert!(help.contains("EPF_TOOL_BUNDLE"), "{help}");
         assert!(
-            help.contains("не опубликован"),
-            "в help должна быть оговорка о неопубликованном релизе/дефолтном URL: {help}"
+            help.contains("для локального источника или офлайна"),
+            "в help должна быть подсказка про локальный источник/офлайн: {help}"
+        );
+        assert!(
+            help.contains("onec-form-tool mcp") && help.contains("inspect_bundle"),
+            "в help должна быть команда mcp и список инструментов: {help}"
         );
     }
     let out = onec_form_tool(&[], None);
@@ -126,8 +130,31 @@ fn onec_form_tool_build_help_exits_zero() {
         let help = stderr_text(&out);
         assert!(help.contains("Использование: onec-form-tool"), "{help}");
         assert!(help.contains("--bundle-url"), "{help}");
-        assert!(help.contains("не опубликован"), "{help}");
+        assert!(
+            help.contains("для локального источника или офлайна"),
+            "{help}"
+        );
     }
+}
+
+#[test]
+fn onec_form_tool_mcp_help_exits_zero() {
+    for arg in ["--help", "-h"] {
+        let out = onec_form_tool(&["mcp", arg], None);
+        assert_eq!(out.status.code(), Some(0), "{arg}: {}", stderr_text(&out));
+        let help = stderr_text(&out);
+        assert!(help.contains("Использование: onec-form-tool"), "{help}");
+        assert!(help.contains("onec-form-tool mcp"), "{help}");
+        assert!(help.contains("inspect_bundle"), "{help}");
+        assert!(
+            out.stdout.is_empty(),
+            "mcp --help не должен писать в stdout: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    let out = onec_form_tool(&["mcp", "extra"], None);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr_text(&out));
+    assert!(stderr_text(&out).contains("Использование: onec-form-tool"));
 }
 
 #[test]

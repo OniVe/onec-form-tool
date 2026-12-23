@@ -8,6 +8,10 @@
 ## Структура проекта
 
 - `src/main.rs` — CLI: авто- и ручной режимы, разбор флагов/env, коды 0/1/2;
+- `src/build_api.rs` — общая логика сборки EPF/ERF для CLI и MCP: выбор
+  режима, конфликты, бандл/профиль, сборка;
+- `src/mcp.rs` — stdio MCP-сервер (`onec-form-tool mcp`, `rmcp`): инструменты
+  `build`, `platforms`, `inspect_bundle`; ошибки — tool result `isError`;
 - `src/auto_bundle.rs` — авто-режим `--target`: разбор `bundles.json`, выбор
   бандла по `platform_range`, кэш (`.source`, атомарная загрузка, свип
   временных файлов), источники `http(s)://`, `file://` и локальный каталог;
@@ -30,8 +34,9 @@
   карты;
 - `profiles/` — релизные `.v8fb`-профили (provenance в
   [provenance.md](provenance.md));
-- `tests/` — unit- и integration-тесты, `tests/fixtures/` — синтетические
-  исходники, test-only бандлы и golden-сборки.
+- `tests/` — unit- и integration-тесты (включая `tests/mcp.rs` для stdio
+  MCP-сервера), `tests/fixtures/` — синтетические исходники, test-only бандлы
+  и golden-сборки.
 
 ## Формат `.v8fb` v1
 

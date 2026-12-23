@@ -24,6 +24,8 @@ Python, сервера и телеметрии. Для работы собран
   `--refresh`;
 - ручной режим `--platform` / `--bundle` / переменные окружения — без сети и
   без кэша;
+- MCP-сервер по stdio (`onec-form-tool mcp`): инструменты `build`,
+  `platforms`, `inspect_bundle`;
 - без телеметрии;
 - кроссплатформенность: Windows и Unix.
 
@@ -299,6 +301,68 @@ onec-form-tool build src/epf/Имя.xml --bundle tests/fixtures/platform-8.3.20.
 - Ручной режим требует локальный `.v8fb`: встроенных данных платформы в
   бинарнике нет.
 
+## MCP-сервер (stdio)
+
+Та же сборка доступна как MCP-сервер (Model Context Protocol) по stdio:
+
+```sh
+onec-form-tool mcp
+onec-form-tool mcp --help
+```
+
+stdout используется только для newline-разделённых JSON-RPC-сообщений MCP;
+логи и диагностика пишутся в stderr. Ошибки инструментов возвращаются как
+tool result с `isError: true` (сервер продолжает работать), а не завершают
+процесс.
+
+Пример конфигурации MCP-клиента:
+
+```json
+{
+  "mcpServers": {
+    "onec-form-tool": {
+      "command": "C:\\path\\to\\onec-form-tool.exe",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Для Unix укажите путь к `target/release/onec-form-tool` (или установленному
+бинарнику).
+
+Инструменты:
+
+- `build` — собрать `.epf`/`.erf` из исходника Designer XML; аргументы
+  соответствуют флагам CLI: `source` (обязателен), `target` — авто-режим,
+  `bundle`/`platform` — ручной режим (плюс env `ONEC_FORM_BUNDLE`/
+  `EPF_TOOL_BUNDLE`), `bundle_url`, `cache_dir`, `offline`, `refresh`,
+  селекторы `format`/`xml`/`compat`, `output`, `config`. Возвращает JSON
+  `{ok, source, output, bytes, bundle, profile}` (профиль: `id`, `platform`,
+  `platform_range`, `format`, `xml_schema`, `compat`, `overlays`, `layout`).
+- `platforms` — справка без аргументов: покрытые диапазоны и бандлы
+  (`8.3.20–8.3.27`, `8.5.4–8.5.x`), профили, форматы, XML-схемы, непокрытые
+  версии, `bundle_url` и каталог кэша по умолчанию, режимы и селекторы.
+- `inspect_bundle` — `{bundle}` (путь к локальному `.v8fb`) → `bundle_id`,
+  `platform_range`, `payload_sha256`, число `overlays` и `sections`, массив
+  `profiles` (id, platform, format, xml_schema, compat, overlays, layout).
+
+Примеры аргументов `tools/call`:
+
+```json
+{"source": "src/epf/Имя.xml", "target": "8.3.23", "offline": true}
+{"source": "src/epf/Имя.xml", "bundle": "profiles/platform-range-8.3.20-8.3.27.v8fb", "platform": "8.3.23", "output": "build/Имя.epf"}
+{"bundle": "profiles/platform-8.5.4.v8fb"}
+```
+
+Пути в аргументах — локальные для процесса сервера (относительные
+разрешаются от его рабочего каталога). Авто-режим `target` может обращаться к
+сети по `bundle_url` (по умолчанию `DEFAULT_BUNDLE_URL`) и писать в кэш; для
+полностью локальной работы используйте ручной режим с `bundle` или авто-режим
+с локальным `bundle_url`/`cache_dir` и `offline: true`. Конфликты режимов и
+недопустимые флаги возвращаются как ошибка инструмента с тем же смыслом, что
+и у CLI.
+
 ## Лицензирование и происхождение данных
 
 - Код проекта распространяется под двойной лицензией MIT OR Apache-2.0:
@@ -319,6 +383,10 @@ onec-form-tool build src/epf/Имя.xml --bundle tests/fixtures/platform-8.3.20.
 Тесты: `cargo test` (и `cargo test --offline`). Структура проекта (кратко):
 
 - `src/main.rs` — CLI (авто/ручной режимы, коды 0/1/2);
+- `src/build_api.rs` — общая логика сборки для CLI и MCP (режимы, конфликты,
+  выбор бандла/профиля, сборка);
+- `src/mcp.rs` — stdio MCP-сервер (`onec-form-tool mcp`, `rmcp`): инструменты
+  `build`, `platforms`, `inspect_bundle`;
 - `src/auto_bundle.rs` — авто-режим: `bundles.json`, выбор бандла, кэш,
   загрузка, sha256 и атомарная запись;
 - `src/bundle.rs` — `.v8fb` v1: загрузчик, профили/overlays, селектор,
@@ -332,7 +400,8 @@ onec-form-tool build src/epf/Имя.xml --bundle tests/fixtures/platform-8.3.20.
 - `profiles/` — релизные `.v8fb`-профили (provenance в
   [docs/provenance.md](docs/provenance.md));
 - `tests/` — unit/integration-тесты и синтетические фикстуры
-  (`tests/fixtures/`).
+  (`tests/fixtures/`); `tests/mcp.rs` — интеграционные тесты MCP-сервера
+  поверх stdio (без сети).
 
 Сборка бандлов:
 

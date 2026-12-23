@@ -1,9 +1,5 @@
-use onec_form_tool::auto_bundle::{self, AutoOptions, DEFAULT_BUNDLE_URL};
-use onec_form_tool::bundle::{self, ProfileSelector};
-use onec_form_tool::epf;
-
-use std::path::Path;
-use std::path::PathBuf;
+use onec_form_tool::auto_bundle::DEFAULT_BUNDLE_URL;
+use onec_form_tool::build_api::{self, BuildErrorKind, BuildRequest};
 
 fn print_usage() {
     eprintln!(
@@ -11,6 +7,12 @@ fn print_usage() {
     );
     eprintln!(
         "Использование: onec-form-tool build <src/epf/Имя.xml | Имя> [--target <версия>] [--bundle <platform.v8fb>] [--platform <версия>] [--format <4/49|4/50|4/59>] [--xml <2.13|2.14|2.15|2.16|2.20|2.22>] [--compat <версия>] [-o|--output <build/Имя.epf>] [--config <src/cf>] [--bundle-url <URL>] [--cache-dir <dir>] [--offline] [--refresh]"
+    );
+    eprintln!(
+        "  onec-form-tool mcp [--help] — запустить MCP-сервер по stdio (JSON-RPC; stdout — только протокол, диагностика в stderr)."
+    );
+    eprintln!(
+        "    Инструменты MCP: build (сборка .epf/.erf, параметры как у команды build), platforms (поддерживаемые платформы, бандлы, форматы и умолчания), inspect_bundle (профили локального .v8fb)."
     );
     eprintln!("Режимы:");
     eprintln!(
@@ -33,7 +35,7 @@ fn print_usage() {
         "  --bundle-url <URL> — база с bundles.json и .v8fb: http(s)://, file:// или локальный каталог; по умолчанию {DEFAULT_BUNDLE_URL}"
     );
     eprintln!(
-        "    Дефолтный URL заработает после публикации релиза: репозиторий https://github.com/OniVe/onec-form-tool пока локальный и не опубликован; до публикации укажите свой --bundle-url (локальный каталог, file:// или HTTP)."
+        "    Дефолтный URL — {DEFAULT_BUNDLE_URL}; для локального источника или офлайна используйте --bundle-url/--offline."
     );
     eprintln!(
         "  --cache-dir <dir> — каталог кэша; по умолчанию Windows: %LOCALAPPDATA%\\onec-form-tool\\bundles, Unix: $XDG_CACHE_HOME/onec-form-tool/bundles или $HOME/.cache/onec-form-tool/bundles"
@@ -88,6 +90,28 @@ fn main() {
     let Some((cmd, rest)) = args.split_first() else {
         usage();
     };
+    if cmd == "mcp" {
+        for arg in rest {
+            match arg.as_str() {
+                "-h" | "--help" => {
+                    print_usage();
+                    return;
+                }
+                _ => usage(),
+            }
+        }
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(e) => fail(format!("не удалось запустить runtime MCP: {e}")),
+        };
+        if let Err(e) = runtime.block_on(onec_form_tool::mcp::run_stdio()) {
+            fail(e);
+        }
+        return;
+    }
     if cmd != "build" {
         usage();
     }
@@ -157,200 +181,26 @@ fn main() {
         usage();
     };
 
-    let target_mode = target_arg.is_some();
-    if target_mode && platform_arg.is_some() {
-        conflict(
-            "флаги --target и --platform — несовместимые (взаимоисключающие) режимы: --target — авто-режим, --platform — ручной режим; используйте что-то одно",
-        );
-    }
-    if target_mode && bundle_arg.is_some() {
-        conflict(
-            "--target (авто-режим) несовместим с --bundle (ручной режим): уберите --bundle для авто-выбора или используйте ручной режим --platform <версия> --bundle <file>",
-        );
-    }
-    if target_mode {
-        let env_names: Vec<&str> = ["ONEC_FORM_BUNDLE", "EPF_TOOL_BUNDLE"]
-            .into_iter()
-            .filter(|name| env_bundle_value(name).is_some())
-            .collect();
-        if !env_names.is_empty() {
-            conflict(format!(
-                "--target (авто-режим) несовместим с непустыми переменными окружения {} (смешение авто/ручного режимов): уберите env или используйте --platform <версия> --bundle <file>",
-                env_names.join(", ")
-            ));
-        }
-    }
-    if !target_mode {
-        let auto_flags = [
-            ("--bundle-url", bundle_url_arg.is_some()),
-            ("--cache-dir", cache_dir_arg.is_some()),
-            ("--offline", offline),
-            ("--refresh", refresh),
-        ];
-        let used: Vec<&str> = auto_flags
-            .into_iter()
-            .filter(|(_, used)| *used)
-            .map(|(name, _)| name)
-            .collect();
-        if !used.is_empty() {
-            conflict(format!(
-                "флаги авто-режима {} допустимы только с --target; ручной режим (--bundle/ONEC_FORM_BUNDLE/EPF_TOOL_BUNDLE) сеть не использует",
-                used.join(", ")
-            ));
-        }
-    }
-    if target_mode && offline && refresh {
-        conflict(
-            "несовместимые флаги --offline и --refresh: --offline запрещает сеть, --refresh требует перекачать манифест и бандл",
-        );
-    }
-
-    let source = resolve_source(source_arg);
-    let stem = source
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(source_arg);
-    let output = match output_arg {
-        Some(p) => PathBuf::from(p),
-        None => Path::new("build").join(format!("{stem}.epf")),
-    };
-
-    let (selector_platform, bundle_path) = if let Some(target_raw) = target_arg {
-        let cache_dir = match cache_dir_arg {
-            Some(raw) => {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    fail("пустой путь в --cache-dir");
-                }
-                PathBuf::from(trimmed)
-            }
-            None => match auto_bundle::default_cache_dir() {
-                Ok(dir) => dir,
-                Err(e) => fail(e),
-            },
-        };
-        let (bundle_url, bundle_url_explicit) = match bundle_url_arg {
-            Some(raw) => {
-                let trimmed = raw.trim();
-                // В --offline URL не разбирается и не используется (кроме
-                // текста ошибки при отсутствии кэша), поэтому пустое значение
-                // допустимо; вне --offline это ошибка.
-                if trimmed.is_empty() && !offline {
-                    fail("пустой --bundle-url");
-                }
-                (trimmed, true)
-            }
-            None => (DEFAULT_BUNDLE_URL, false),
-        };
-        let options = AutoOptions {
-            target: target_raw,
-            bundle_url,
-            bundle_url_explicit,
-            cache_dir: &cache_dir,
-            offline,
-            refresh,
-        };
-        let path = match auto_bundle::ensure_bundle(&options) {
-            Ok(path) => path,
-            Err(e) => fail(e),
-        };
-        (Some(target_raw.trim().to_string()), path)
-    } else {
-        let path = match resolve_manual_bundle(bundle_arg) {
-            Ok(path) => path,
-            Err(e) => fail(e),
-        };
-        (platform_arg.map(str::to_string), path)
-    };
-
-    let bundle = match bundle::load_process(&bundle_path) {
-        Ok(b) => b,
-        Err(e) => fail(e),
-    };
-    let selector = ProfileSelector {
-        platform: selector_platform,
+    let request = BuildRequest {
+        source: source_arg.to_string(),
+        target: target_arg.map(str::to_string),
+        platform: platform_arg.map(str::to_string),
+        bundle: bundle_arg.map(str::to_string),
+        bundle_url: bundle_url_arg.map(str::to_string),
+        cache_dir: cache_dir_arg.map(str::to_string),
+        offline,
+        refresh,
         format: format_arg.map(str::to_string),
-        xml_schema: xml_arg.map(str::to_string),
+        xml: xml_arg.map(str::to_string),
         compat: compat_arg.map(str::to_string),
+        output: output_arg.map(str::to_string),
+        config: config_arg.map(str::to_string),
     };
-    let profile = match bundle.resolve(&selector) {
-        Ok(p) => p,
-        Err(e) => fail(e),
-    };
-    if let Err(e) = epf::build_epf_with_config(&source, &output, config_arg.map(Path::new), profile)
-    {
-        fail(e);
-    }
-    println!("onec-form-tool: собрано {}", output.display());
-}
-
-fn resolve_manual_bundle(bundle_arg: Option<&str>) -> Result<PathBuf, String> {
-    if let Some(raw) = bundle_arg {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err(
-                "пустой путь в --bundle: значение флага не может быть пустым (env-переменные при явно заданном --bundle не подставляются)"
-                    .into(),
-            );
-        }
-        let path = PathBuf::from(trimmed);
-        validate_bundle_extension(&path)?;
-        return Ok(path);
-    }
-    if let Some(path) = bundle_from_env() {
-        validate_bundle_extension(&path)?;
-        return Ok(path);
-    }
-    Err(
-        "не задан бандл платформы: укажите --bundle <file.v8fb> или переменную окружения ONEC_FORM_BUNDLE (устаревшая EPF_TOOL_BUNDLE поддерживается как fallback), либо используйте --target <версия> для авто-загрузки; встроенных данных платформы нет"
-            .into(),
-    )
-}
-
-fn validate_bundle_extension(path: &Path) -> Result<(), String> {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if !ext.eq_ignore_ascii_case("v8fb") {
-        return Err(format!(
-            "бандл '{}': ожидалось расширение .v8fb (формат V8FB)",
-            path.display()
-        ));
-    }
-    Ok(())
-}
-
-/// Непустое (после trim) значение env как путь; пустое/пробельное — незадано.
-fn env_bundle_value(name: &str) -> Option<PathBuf> {
-    let raw = std::env::var_os(name)?;
-    match raw.to_str() {
-        Some(text) => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(PathBuf::from(trimmed))
-            }
-        }
-        None => Some(PathBuf::from(raw)),
-    }
-}
-
-/// Приоритет ONEC_FORM_BUNDLE > EPF_TOOL_BUNDLE. Невалидный непустой
-/// ONEC_FORM_BUNDLE не откатывается на старую переменную (fail-closed).
-fn bundle_from_env() -> Option<PathBuf> {
-    ["ONEC_FORM_BUNDLE", "EPF_TOOL_BUNDLE"]
-        .into_iter()
-        .find_map(env_bundle_value)
-}
-
-fn resolve_source(arg: &str) -> PathBuf {
-    let direct = PathBuf::from(arg);
-    if direct.is_file() || arg.ends_with(".xml") || arg.contains(['/', '\\']) {
-        return direct;
-    }
-    let candidate = Path::new("src").join("epf").join(format!("{arg}.xml"));
-    if candidate.is_file() {
-        candidate
-    } else {
-        direct
+    match build_api::execute(&request) {
+        Ok(result) => println!("onec-form-tool: собрано {}", result.output.display()),
+        Err(error) => match error.kind {
+            BuildErrorKind::Conflict => conflict(error.message),
+            BuildErrorKind::Failure => fail(error.message),
+        },
     }
 }

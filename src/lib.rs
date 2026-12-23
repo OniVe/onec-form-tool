@@ -2,8 +2,10 @@
 
 pub mod auto_bundle;
 pub mod brace;
+pub mod build_api;
 pub mod bundle;
 pub mod container;
 pub mod epf;
 pub mod form;
+pub mod mcp;
 pub mod xml;
