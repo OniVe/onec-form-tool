@@ -34,7 +34,7 @@ Python, сервера и телеметрии. Для работы собран
 
 ## Требования и сборка
 
-- Rust 1.85+ (edition 2024);
+- Rust 1.89+ (edition 2024);
 - `cargo build --release --offline` (или `cargo build --release`, если
   зависимости ещё не скачаны);
 - бинарник: `target/release/onec-form-tool.exe` (Windows) или

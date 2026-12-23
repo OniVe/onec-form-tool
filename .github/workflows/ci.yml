@@ -131,6 +131,38 @@ jobs:
           fi
           git diff --exit-code
 
+  # Заявленный MSRV (Cargo.toml rust-version) обязан собираться: lock-граф требует
+  # rustc не ниже 1.89 (uuid 1.29, rmcp 3.14, sha2 0.11 и др.).
+  msrv:
+    name: msrv (Rust 1.89)
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout@v7.0.1 (запиннено по SHA)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust 1.89.0 (MSRV)
+        shell: bash
+        run: |
+          command -v rustup >/dev/null || { echo "rustup not found on this runner"; exit 1; }
+          attempt=1
+          while true; do
+            if rustup toolchain install 1.89.0 --profile minimal --no-self-update; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "rustup install failed after 3 attempts"; exit 1
+            fi
+            echo "rustup install failed (attempt $attempt); retry in 20s"
+            sleep 20
+            attempt=$((attempt + 1))
+          done
+          rustup default 1.89.0
+      # Swatinem/rust-cache@v2 (запиннено по SHA)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: msrv
+      - name: Check MSRV build
+        run: cargo check --locked --all-targets
+
   # Единый источник списка платформ — .github/platforms.json: из него собираются матрицы
   # build/release, список ассетов релиза (verify) — ручной дрейф исключён.
   platforms:
@@ -220,7 +252,7 @@ jobs:
   release:
     name: release (${{ matrix.key }})
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, platforms]
+    needs: [test, platforms, msrv]
     strategy:
       fail-fast: false
       matrix:
