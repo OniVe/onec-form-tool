@@ -42,9 +42,11 @@ bundle > ONEC_FORM_BUNDLE > EPF_TOOL_BUNDLE); platform выбирает проф
 секций, список resolved-профилей, включая эффективные overlay-варианты <base>+<overlay> \
 (id, platform, format, xml_schema, compat, active overlays, layout).
 inspect_bundle и build выполняются в spawn_blocking с семафорами (build — 1, inspect_bundle — 1), \
-поэтому долгие операции не блокируют runtime; отмена запроса (notifications/cancelled) до старта \
-build отменяет его, уже запущенная синхронная сборка не прерывается (результат при отмене не \
-считается успешным); EOF stdin завершает сервер после завершения текущей blocking-операции.
+поэтому долгие операции не блокируют runtime; отмена запроса (notifications/cancelled): \
+отменённый до старта или в очереди build не запускается и output не пишет, уже запущенная \
+синхронная сборка не прерывается (output может быть записан), ответ по отменённому id \
+подавляется протоколом MCP (клиент не получает ни result, ни error); EOF stdin завершает \
+сервер после завершения текущей blocking-операции.
 
 Внимание: параметры путей (source, bundle, output, config, cache_dir) — локальные пути процесса сервера; \
 относительные пути разрешаются от его рабочего каталога. Авто-режим (target) может обращаться к сети \
@@ -73,21 +75,25 @@ impl OnecFormToolServer {
     ) -> Result<CallToolResult, McpError> {
         match name {
             "build" => {
-                if context.ct.is_cancelled() {
-                    return Ok(error_result(
-                        "build отменён клиентом до начала выполнения (notifications/cancelled)",
-                    ));
-                }
-                let _permit = tokio::select! {
-                    result = build_semaphore().acquire() => result.map_err(|error| {
-                        McpError::internal_error(
+                let _permit = match wait_for_build_permit(
+                    build_semaphore(),
+                    || context.ct.is_cancelled(),
+                    context.ct.cancelled(),
+                )
+                .await
+                {
+                    Ok(permit) => permit,
+                    Err(BuildPermitError::Cancelled) => {
+                        // rmcp при notifications/cancelled подавляет ответ по
+                        // отменённому id; сборка не запускается, output не пишется.
+                        return Ok(error_result(
+                            "build отменён клиентом до начала выполнения (notifications/cancelled)",
+                        ));
+                    }
+                    Err(BuildPermitError::Closed(error)) => {
+                        return Err(McpError::internal_error(
                             format!("build: семафор сборки закрыт: {error}"),
                             None,
-                        )
-                    })?,
-                    _ = context.ct.cancelled() => {
-                        return Ok(error_result(
-                            "build отменён клиентом до начала выполнения (ожидание очереди семафора)",
                         ));
                     }
                 };
@@ -96,8 +102,12 @@ impl OnecFormToolServer {
                     Err(error) => Err(format!("build: сбой выполнения сборки: {error}")),
                 };
                 if context.ct.is_cancelled() {
+                    // Уже запущенная синхронная сборка не прерывается, output мог
+                    // быть записан; rmcp не отправляет ответ по отменённому id
+                    // (ни result, ни error). Ветка не даёт вернуть успех, если
+                    // ответ всё же будет доставлен.
                     return Ok(error_result(
-                        "build отменён клиентом во время выполнения: результат не считается успешным (output мог быть записан до отмены)",
+                        "build отменён клиентом во время выполнения: сборка не прерывалась, output мог быть записан до отмены",
                     ));
                 }
                 Ok(match outcome {
@@ -142,6 +152,41 @@ fn build_semaphore() -> &'static tokio::sync::Semaphore {
 fn inspect_semaphore() -> &'static tokio::sync::Semaphore {
     static INSPECT_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
     INSPECT_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(1))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BuildPermitError {
+    Cancelled,
+    Closed(String),
+}
+
+/// Ожидание permit семафора сборки с учётом отмены запроса:
+/// 1) отмена проверяется до ожидания;
+/// 2) в `select!` с `biased` ветвь отмены идёт первой — при одновременной
+///    готовности permit и отмены выбирается отмена;
+/// 3) после получения permit отмена проверяется повторно (до `spawn_blocking`),
+///    чтобы отменённая в очереди сборка не стартовала и не писала output.
+async fn wait_for_build_permit<'a, F>(
+    semaphore: &'a tokio::sync::Semaphore,
+    is_cancelled: impl Fn() -> bool,
+    cancelled: F,
+) -> Result<tokio::sync::SemaphorePermit<'a>, BuildPermitError>
+where
+    F: std::future::Future<Output = ()>,
+{
+    if is_cancelled() {
+        return Err(BuildPermitError::Cancelled);
+    }
+    tokio::pin!(cancelled);
+    let permit = tokio::select! {
+        biased;
+        _ = &mut cancelled => return Err(BuildPermitError::Cancelled),
+        result = semaphore.acquire() => result.map_err(|error| BuildPermitError::Closed(error.to_string()))?,
+    };
+    if is_cancelled() {
+        return Err(BuildPermitError::Cancelled);
+    }
+    Ok(permit)
 }
 
 impl ServerHandler for OnecFormToolServer {
@@ -483,4 +528,66 @@ fn platforms_info() -> Value {
             "tools": ["build", "platforms", "inspect_bundle"]
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::{pending, ready};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn wait_for_build_permit_rejects_pre_cancelled_without_acquiring() {
+        let sem = tokio::sync::Semaphore::new(1);
+        let result = wait_for_build_permit(&sem, || true, pending::<()>()).await;
+        assert_eq!(result.err(), Some(BuildPermitError::Cancelled));
+        assert_eq!(sem.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn wait_for_build_permit_prefers_cancellation_over_ready_permit() {
+        let sem = tokio::sync::Semaphore::new(1);
+        // Оба источника готовы одновременно: благодаря biased отмена первая,
+        // permit остаётся свободным.
+        let result = wait_for_build_permit(&sem, || false, ready(())).await;
+        assert_eq!(result.err(), Some(BuildPermitError::Cancelled));
+        assert_eq!(sem.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn wait_for_build_permit_rechecks_cancellation_after_acquire() {
+        let sem = tokio::sync::Semaphore::new(1);
+        let checks = AtomicUsize::new(0);
+        // pre-check: false, post-acquire: true → permit получен, но отмена
+        // обнаружена до запуска сборки; permit возвращается семафору.
+        let result = wait_for_build_permit(
+            &sem,
+            || checks.fetch_add(1, Ordering::SeqCst) >= 1,
+            pending::<()>(),
+        )
+        .await;
+        assert_eq!(result.err(), Some(BuildPermitError::Cancelled));
+        assert_eq!(checks.load(Ordering::SeqCst), 2);
+        assert_eq!(sem.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn wait_for_build_permit_acquires_when_not_cancelled_and_reports_closed() {
+        let sem = tokio::sync::Semaphore::new(1);
+        let permit = match wait_for_build_permit(&sem, || false, pending::<()>()).await {
+            Ok(permit) => permit,
+            Err(error) => panic!("ожидался permit: {error:?}"),
+        };
+        assert_eq!(sem.available_permits(), 0);
+        drop(permit);
+        assert_eq!(sem.available_permits(), 1);
+
+        let closed = tokio::sync::Semaphore::new(0);
+        closed.close();
+        let err = match wait_for_build_permit(&closed, || false, pending::<()>()).await {
+            Ok(_) => panic!("ожидалась ошибка закрытого семафора"),
+            Err(error) => error,
+        };
+        assert!(matches!(err, BuildPermitError::Closed(_)));
+    }
 }
