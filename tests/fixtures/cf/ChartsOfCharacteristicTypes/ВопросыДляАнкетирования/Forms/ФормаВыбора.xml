@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.13">
+	<Form uuid="5356543a-db9a-4265-b83f-31d45544c8e6">
+		<Properties>
+			<Name>ФормаВыбора</Name>
+			<FormType>Managed</FormType>
+		</Properties>
+	</Form>
+</MetaDataObject>

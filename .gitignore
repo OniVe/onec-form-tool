@@ -1,0 +1,7 @@
+/target
+/build
+.local/
+docs/planning/
+*.res
+*.msi
+*.exe

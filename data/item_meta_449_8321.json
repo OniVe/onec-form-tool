@@ -1,0 +1,294 @@
+{
+  "ButtonGroup": {
+    "children_at": 21,
+    "class_uuid": "cd5394d0-7dda-4b56-8927-93ccbe967a01",
+    "name_idx": 6,
+    "nested": [
+      [
+        25,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "CalendarField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "ChartField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "ColumnGroup": {
+    "children_at": 21,
+    "class_uuid": "cd5394d0-7dda-4b56-8927-93ccbe967a01",
+    "name_idx": 6,
+    "nested": [
+      [
+        25,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "CommandBar": {
+    "children_at": 21,
+    "class_uuid": "cd5394d0-7dda-4b56-8927-93ccbe967a01",
+    "name_idx": 6,
+    "nested": [
+      [
+        25,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "DendrogramField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "FormattedDocumentField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "GanttChartField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "GeographicalSchemaField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "GraphicalSchemaField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "HTMLDocumentField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "LabelDecoration": {
+    "children_at": null,
+    "class_uuid": "3d3cb80c-508b-41fa-8a18-680cdf5f1712",
+    "name_idx": 6,
+    "nested": [
+      [
+        20,
+        "ContextMenu"
+      ],
+      [
+        26,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "PDFDocumentField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ],
+      [
+        58,
+        "ViewStatusAddition"
+      ]
+    ]
+  },
+  "PeriodField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "PictureDecoration": {
+    "children_at": null,
+    "class_uuid": "3d3cb80c-508b-41fa-8a18-680cdf5f1712",
+    "name_idx": 6,
+    "nested": [
+      [
+        20,
+        "ContextMenu"
+      ],
+      [
+        26,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "PlannerField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "ProgressBarField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "RadioButtonField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "SpreadSheetDocumentField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  },
+  "TrackBarField": {
+    "children_at": null,
+    "class_uuid": "77ffcc29-7f2d-4223-b22f-19666e7250ba",
+    "name_idx": 6,
+    "nested": [
+      [
+        42,
+        "ContextMenu"
+      ],
+      [
+        52,
+        "ExtendedTooltip"
+      ]
+    ]
+  }
+}

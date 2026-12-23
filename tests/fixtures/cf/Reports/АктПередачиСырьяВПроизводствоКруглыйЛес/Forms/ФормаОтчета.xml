@@ -1,0 +1,9 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.13">
+	<Form uuid="c4da10c3-206c-47f0-9e0d-e12659e4f955">
+		<Properties>
+			<Name>ФормаОтчета</Name>
+			<FormType>Managed</FormType>
+		</Properties>
+	</Form>
+</MetaDataObject>

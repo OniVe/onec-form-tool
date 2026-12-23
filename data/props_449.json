@@ -1,0 +1,1005 @@
+{
+  "contexts": {
+    "Button": {
+      "props": {
+        "DefaultButton": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            11
+          ],
+          "used": true
+        },
+        "LocationInCommandBar": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "InAdditionalSubmenu": "1",
+            "InCommandBar": "2",
+            "InCommandBarAndInAdditionalSubmenu": "3"
+          },
+          "path": [
+            49
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            6
+          ],
+          "used": true
+        },
+        "Type": {
+          "codec": "table",
+          "default": null,
+          "default_key": null,
+          "default_marker": null,
+          "map": {
+            "CommandBarButton": "0",
+            "CommandBarHyperlink": "3",
+            "Hyperlink": "2",
+            "UsualButton": "1"
+          },
+          "path": [
+            46
+          ],
+          "used": true
+        }
+      }
+    },
+    "CheckBoxField": {
+      "props": {
+        "CheckBoxType": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "Auto": "0",
+            "CheckBox": "1",
+            "Switcher": "3",
+            "Tumbler": "2"
+          },
+          "path": [
+            39,
+            12
+          ],
+          "used": true
+        },
+        "EditMode": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "Directly": "0",
+            "EnterOnInput": "2"
+          },
+          "path": [
+            26
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            9
+          ],
+          "used": true
+        },
+        "TitleLocation": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "Left": "2",
+            "None": "0",
+            "Right": "4",
+            "Top": "3"
+          },
+          "path": [
+            7
+          ],
+          "used": true
+        }
+      }
+    },
+    "Form": {
+      "props": {
+        "AutoSaveDataInSettings": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "Use": "1"
+          },
+          "path": [
+            "h",
+            6
+          ],
+          "used": true
+        },
+        "AutoTitle": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            "h",
+            8
+          ],
+          "used": true
+        },
+        "Height": {
+          "codec": "int",
+          "default": "0",
+          "path": [
+            "h",
+            3
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            "h",
+            9
+          ],
+          "used": true
+        },
+        "Width": {
+          "codec": "int",
+          "default": "0",
+          "path": [
+            "h",
+            2
+          ],
+          "used": true
+        }
+      }
+    },
+    "InputField": {
+      "props": {
+        "AutoMaxWidth": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            49
+          ],
+          "used": true
+        },
+        "ChoiceButton": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            12
+          ],
+          "used": true
+        },
+        "ChoiceList": {
+          "codec": "?",
+          "default": "{3,0}",
+          "path": [
+            39,
+            1
+          ],
+          "used": true
+        },
+        "DropListButton": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            47
+          ],
+          "used": true
+        },
+        "Height": {
+          "codec": "int",
+          "default": "0",
+          "path": [
+            39,
+            3
+          ],
+          "used": true
+        },
+        "HorizontalStretch": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            4
+          ],
+          "used": true
+        },
+        "ListChoiceMode": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            19
+          ],
+          "used": true
+        },
+        "MultiLine": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            8
+          ],
+          "used": true
+        },
+        "PasswordMode": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            7
+          ],
+          "used": true
+        },
+        "ReadOnly": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            14
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            9
+          ],
+          "used": true
+        },
+        "ToolTip": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            10
+          ],
+          "used": true
+        },
+        "VerticalStretch": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            5
+          ],
+          "used": true
+        },
+        "Visible": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            43
+          ],
+          "used": true
+        },
+        "Width": {
+          "codec": "int",
+          "default": "0",
+          "path": [
+            39,
+            2
+          ],
+          "used": true
+        }
+      }
+    },
+    "LabelField": {
+      "props": {
+        "EditMode": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "Directly": "0",
+            "EnterOnInput": "2"
+          },
+          "path": [
+            26
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            9
+          ],
+          "used": true
+        },
+        "TitleLocation": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "Left": "2",
+            "None": "0",
+            "Right": "4",
+            "Top": "3"
+          },
+          "path": [
+            7
+          ],
+          "used": true
+        }
+      }
+    },
+    "Page": {
+      "props": {
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            7
+          ],
+          "used": true
+        },
+        "ToolTip": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            8
+          ],
+          "used": true
+        }
+      }
+    },
+    "Pages": {
+      "props": {
+        "PagesRepresentation": {
+          "codec": "table",
+          "default": "6",
+          "default_key": "6",
+          "default_marker": "6",
+          "map": {
+            "None": "0",
+            "TabsOnBottom": "2",
+            "TabsOnLeftHorizontal": "3",
+            "TabsOnTop": "1"
+          },
+          "path": [
+            20,
+            5
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            7
+          ],
+          "used": true
+        },
+        "ToolTip": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            8
+          ],
+          "used": true
+        },
+        "VerticalStretch": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            15
+          ],
+          "used": true
+        }
+      }
+    },
+    "PictureField": {
+      "props": {
+        "PictureSize": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "AutoSize": "4",
+            "AutoSizeIgnoreScale": "6",
+            "ByFontSize": "7",
+            "Proportionally": "2",
+            "Stretch": "1"
+          },
+          "path": [
+            39,
+            6
+          ],
+          "used": true
+        },
+        "TitleLocation": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "Left": "2",
+            "None": "0"
+          },
+          "path": [
+            7
+          ],
+          "used": true
+        },
+        "Width": {
+          "codec": "int",
+          "default": "0",
+          "path": [
+            39,
+            1
+          ],
+          "used": true
+        }
+      }
+    },
+    "Popup": {
+      "props": {
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            7
+          ],
+          "used": true
+        },
+        "ToolTip": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            8
+          ],
+          "used": true
+        }
+      }
+    },
+    "Table": {
+      "props": {
+        "AllowRootChoice": {
+          "codec": "table",
+          "default": "<none>",
+          "default_key": null,
+          "default_marker": null,
+          "map": {
+            "false": "{\"B\",0}",
+            "true": "{\"B\",1}"
+          },
+          "path": [
+            "bag",
+            "12"
+          ],
+          "used": true
+        },
+        "AutoInsertNewRow": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            37
+          ],
+          "used": true
+        },
+        "AutoRefresh": {
+          "codec": "table",
+          "default": "<none>",
+          "default_key": null,
+          "default_marker": null,
+          "map": {
+            "false": "{\"B\",0}",
+            "true": "{\"B\",1}"
+          },
+          "path": [
+            "bag",
+            "5"
+          ],
+          "used": true
+        },
+        "AutoRefreshPeriod": {
+          "codec": "bag_int",
+          "default": "<none>",
+          "path": [
+            "bag",
+            "6"
+          ],
+          "used": true
+        },
+        "ChangeRowOrder": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            18
+          ],
+          "used": true
+        },
+        "ChangeRowSet": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            17
+          ],
+          "used": true
+        },
+        "ChoiceFoldersAndItems": {
+          "codec": "table",
+          "default": "<none>",
+          "default_key": null,
+          "default_marker": null,
+          "map": {
+            "Folders": "{\"#\",59ef2b80-c86b-11d5-a3c1-0050bae0a776,1}",
+            "FoldersAndItems": "{\"#\",59ef2b80-c86b-11d5-a3c1-0050bae0a776,2}",
+            "Items": "{\"#\",59ef2b80-c86b-11d5-a3c1-0050bae0a776,0}"
+          },
+          "path": [
+            "bag",
+            "8"
+          ],
+          "used": true
+        },
+        "CommandBarLocation": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "Bottom": "3",
+            "None": "0",
+            "Top": "2"
+          },
+          "path": [
+            8
+          ],
+          "used": true
+        },
+        "CommandSet": {
+          "codec": "?",
+          "default": "{0}",
+          "path": [
+            56
+          ],
+          "used": true
+        },
+        "EnableStartDrag": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            52
+          ],
+          "used": true
+        },
+        "Header": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            26
+          ],
+          "used": true
+        },
+        "HeightInTableRows": {
+          "codec": "int",
+          "default": "0",
+          "path": [
+            21
+          ],
+          "used": true
+        },
+        "HorizontalStretch": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            41
+          ],
+          "used": true
+        },
+        "Period": {
+          "codec": "?",
+          "default": "<none>",
+          "path": [
+            "bag",
+            "7"
+          ],
+          "used": true
+        },
+        "ReadOnly": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            14
+          ],
+          "used": true
+        },
+        "Representation": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "List": "0",
+            "Tree": "2"
+          },
+          "path": [
+            3
+          ],
+          "used": true
+        },
+        "RestoreCurrentRow": {
+          "codec": "table",
+          "default": "<none>",
+          "default_key": null,
+          "default_marker": null,
+          "map": {
+            "false": "{\"B\",0}",
+            "true": "{\"B\",1}"
+          },
+          "path": [
+            "bag",
+            "9"
+          ],
+          "used": true
+        },
+        "RowPictureDataPath": {
+          "codec": "?",
+          "default": "{0}",
+          "path": [
+            43
+          ],
+          "used": true
+        },
+        "SearchStringLocation": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "CommandBar": "2",
+            "FormCaption": "5",
+            "None": "1",
+            "PullFromTop": "6",
+            "Top": "3"
+          },
+          "path": [
+            74
+          ],
+          "used": true
+        },
+        "ShowRoot": {
+          "codec": "table",
+          "default": "<none>",
+          "default_key": null,
+          "default_marker": null,
+          "map": {
+            "false": "{\"B\",0}",
+            "true": "{\"B\",1}"
+          },
+          "path": [
+            "bag",
+            "11"
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            9
+          ],
+          "used": true
+        },
+        "TopLevelParent": {
+          "codec": "?",
+          "default": "<none>",
+          "path": [
+            "bag",
+            "10"
+          ],
+          "used": true
+        },
+        "UpdateOnDataChange": {
+          "codec": "table",
+          "default": "<none>",
+          "default_key": null,
+          "default_marker": null,
+          "map": {
+            "Auto": "{\"#\",eac7bfa0-10b4-4369-996c-d258871ad519,0}"
+          },
+          "path": [
+            "bag",
+            "14"
+          ],
+          "used": true
+        },
+        "UseAlternationRowColor": {
+          "codec": "table",
+          "default": "0",
+          "default_key": "0",
+          "default_marker": "0",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            36
+          ],
+          "used": true
+        },
+        "VerticalStretch": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            42
+          ],
+          "used": true
+        }
+      }
+    },
+    "TextDocumentField": {
+      "props": {
+        "AutoMaxHeight": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            39,
+            13
+          ],
+          "used": true
+        },
+        "Height": {
+          "codec": "int",
+          "default": "10",
+          "path": [
+            39,
+            2
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            9
+          ],
+          "used": false
+        },
+        "ToolTip": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            10
+          ],
+          "used": false
+        }
+      }
+    },
+    "UsualGroup": {
+      "props": {
+        "Behavior": {
+          "codec": "table",
+          "default": "3",
+          "default_key": "3",
+          "default_marker": "3",
+          "map": {
+            "Collapsible": "1",
+            "PopUp": "2",
+            "Usual": "0"
+          },
+          "path": [
+            20,
+            28
+          ],
+          "used": true
+        },
+        "Group": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "AlwaysHorizontal": "3",
+            "Horizontal": "1",
+            "Vertical": "0"
+          },
+          "path": [
+            20,
+            27
+          ],
+          "used": true
+        },
+        "Representation": {
+          "codec": "table",
+          "default": "2",
+          "default_key": "2",
+          "default_marker": "2",
+          "map": {
+            "None": "0",
+            "NormalSeparation": "3",
+            "StrongSeparation": "1"
+          },
+          "path": [
+            20,
+            3
+          ],
+          "used": true
+        },
+        "ShowTitle": {
+          "codec": "table",
+          "default": "1",
+          "default_key": "1",
+          "default_marker": "1",
+          "map": {
+            "false": "0",
+            "true": "1"
+          },
+          "path": [
+            20,
+            4
+          ],
+          "used": true
+        },
+        "Title": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            7
+          ],
+          "used": true
+        },
+        "ToolTip": {
+          "codec": "flstr",
+          "default": "{1,0}",
+          "path": [
+            8
+          ],
+          "used": true
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.13">
+<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+<Events><Event name="OnCreateAtServer">ПриСозданииНаСервере</Event></Events>
+<ChildItems>
+<InputField name="Поле1" id="100"/>
+</ChildItems>
+<Attributes>
+<Attribute name="Объект" id="1"><Type><v8:Type>cfg:ExternalDataProcessorObject.Oracle449Features</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+<Attribute name="Ссылка" id="2"><Type><v8:Type>cfg:CatalogRef.Склады</v8:Type></Type></Attribute>
+<Attribute name="Док" id="3"><Type><v8:Type>cfg:DocumentRef.ЗаказКлиента</v8:Type></Type></Attribute>
+<Attribute name="Переч" id="4"><Type><v8:Type>cfg:EnumRef.ДаНет</v8:Type></Type></Attribute>
+<Attribute name="Типы" id="5"><Type><v8:Type>v8:ValueListType</v8:Type></Type><Settings xsi:type="v8:TypeDescription"><v8:Type>cfg:CatalogRef.Склады</v8:Type><v8:Type>xs:string</v8:Type></Settings></Attribute>
+</Attributes>
+<Commands/>
+<CommandInterface><CommandBar><Item><Command>Form.StandardCommand.CancelEdit</Command><Type>Auto</Type><Attribute>Объект</Attribute><CommandGroup>FormCommandBarImportant</CommandGroup><Index>2</Index><DefaultVisible>false</DefaultVisible><Visible><xr:Common>false</xr:Common></Visible></Item><Item><Command>0:2baf6d7a-12ed-4f22-ad96-92bb31b747ff</Command><Type>Auto</Type></Item><Item><Command>CommonCommand.АвтономнаяРабота</Command><Type>Auto</Type></Item></CommandBar><NavigationPanel><Item><Command>Form.StandardCommand.CancelEdit</Command><Type>Added</Type><CommandGroup>FormNavigationPanelGoTo</CommandGroup></Item></NavigationPanel></CommandInterface>
+</Form>

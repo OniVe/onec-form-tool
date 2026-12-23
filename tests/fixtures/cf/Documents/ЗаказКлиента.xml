@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.13">
+	<Document uuid="470c7823-f404-4162-acfa-c405bbcfa226">
+		<InternalInfo>
+			<xr:GeneratedType name="DocumentObject.ЗаказКлиента" category="Object"><xr:TypeId>edc9382f-fac4-4f95-a26b-77747bd75630</xr:TypeId><xr:ValueId>1a73ace5-7e0e-47d3-8ca2-5d2cf10fb184</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="DocumentRef.ЗаказКлиента" category="Ref"><xr:TypeId>23ddb74e-7808-499b-ad92-2e396354d91b</xr:TypeId><xr:ValueId>f312036f-b0ba-49bc-a460-fe5d2994ab07</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="DocumentSelection.ЗаказКлиента" category="Selection"><xr:TypeId>505e06ce-5434-4c4a-8074-8a5ef2317f3e</xr:TypeId><xr:ValueId>f514faa0-8331-4ad2-b700-82d614c750bb</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="DocumentList.ЗаказКлиента" category="List"><xr:TypeId>25a82211-2fec-42b3-8ca1-5e8e8b4246ac</xr:TypeId></xr:GeneratedType>
+			<xr:GeneratedType name="DocumentManager.ЗаказКлиента" category="Manager"><xr:TypeId>21e8f920-ede0-44c7-96f8-cdf4d55bc7ec</xr:TypeId></xr:GeneratedType>
+		</InternalInfo>
+		<Properties><Name>ЗаказКлиента</Name></Properties>
+	</Document>
+</MetaDataObject>

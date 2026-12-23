@@ -1,0 +1,302 @@
+# Разработка onec-form-tool
+
+Инженерные подробности: устройство `.v8fb`, генерация данных `data/`,
+тестирование и подготовка релиза. Пользовательские инструкции (сборка, флаги,
+режимы, кэш, поддерживаемые платформы и ограничения) — в
+[README.md](../README.md).
+
+## Структура проекта
+
+- `src/main.rs` — CLI: авто- и ручной режимы, разбор флагов/env, коды 0/1/2;
+- `src/auto_bundle.rs` — авто-режим `--target`: разбор `bundles.json`, выбор
+  бандла по `platform_range`, кэш (`.source`, атомарная загрузка, свип
+  временных файлов), источники `http(s)://`, `file://` и локальный каталог;
+- `src/bundle.rs` — бинарный `.v8fb` v1: загрузчик, валидация профилей и
+  overlays, селектор вариантов, компилятор из `data/*`;
+- `src/form.rs` — сборка управляемых форм 4/49, 4/50 и 4/59, oracle-кодеки,
+  валидация noop-свойств;
+- `src/epf.rs` — чтение метаданных EPF/ERF и сборка контейнера;
+- `src/container.rs` — 32-битный контейнер 1С и raw-deflate записей;
+- `src/xml.rs` — DOM-обёртка над `roxmltree`;
+- `src/brace.rs` — скобочный формат 1С (`{...}`), парсер и писатель;
+- `src/bin/bundle-build.rs` — компилятор `.v8fb` из `data/*`;
+  `src/bin/gen-data.rs` — генератор базовых данных `data/`;
+  `src/bin/oracle-schema.rs` — пробные исходники и обучение oracle-схемы;
+  `src/bin/extract-platform-model.rs` — извлечение XDTO-каталога платформы;
+- `tools/` — XDTO-каталоги платформ (`platform_logform_catalog.json`,
+  `_8321.json`, `_8322.json`, `_8323.json`, `_8327.json`, `_85.json`) и
+  компактные схемы (`schema_449.json`, `std_table_commands.json`);
+- `data/` — сгенерированные шаблоны, метаданные, пути, кодеки, события и
+  карты;
+- `profiles/` — релизные `.v8fb`-профили (provenance в
+  [provenance.md](provenance.md));
+- `tests/` — unit- и integration-тесты, `tests/fixtures/` — синтетические
+  исходники, test-only бандлы и golden-сборки.
+
+## Формат `.v8fb` v1
+
+`.v8fb` — бинарный предкомпилированный бандл (не JSON и не динамическая
+библиотека). Заголовок содержит magic `V8FB`, версию формата, длины
+manifest/payload и SHA-256 payload. Manifest описывает `bundle_id`,
+`platform_range`, список профилей и overlays, версию/формат/layout и таблицу
+секций (смещения, длины, SHA-256). Payload состоит из предразобранных секций:
+`templates`, `item_meta`, `contexts`, `oracle_props`, `color_maps`, `events`,
+`std_pictures`, `std_commands`, `attrs_settings`, `profile_layout`. Во время
+сборки бандл загружается один раз за процесс; JSON и `brace::parse` для
+платформенных данных в рантайме не выполняются.
+
+### Профили и валидация
+
+- Ядро поддерживает профили `(form_format, form_layout)` = `(4, 49)`,
+  `(4, 50)`, `(4, 59)`.
+- При загрузке и сборке проверяются согласованность формата, кода версии
+  платформы (`8.3.20` ↔ `80320`, `8.3.21` ↔ `80321`, `8.3.22` ↔ `80322`,
+  `8.3.23` ↔ `80323`, `8.3.27` ↔ `80327`, `8.5.4` ↔ `80504`), версии
+  контейнера `216/0`, `platform_version_patch`, `xml_schema`, диапазона и
+  каноничность метаданных (без пробелов и ведущих нулей). Раскладки `5/*` и
+  любые рассогласования отвергаются.
+- `PlatformProfile::validate` проверяет шаблоны формы: наличие
+  `FormHead`/`FormTail`, `FormHead[0]` = 49/50/59 и длину `FormTail` 23/24/36.
+  Заголовок формы v15 для 4/59 формируется в `build_form_header` по коду
+  раскладки и в бандле не хранится.
+- XML-схема исходника сверяется с `profile.xml_schema`: более новая схема
+  исходника — ошибка, равная или более старая допускается (`2.16` собирается
+  профилем 8.3.27/2.20, `2.13` — профилем 8.5.4/2.22).
+- `platform_range` — сравнения `>=`, `>`, `<=`, `<`, `=` через запятую.
+  Профиль обязан входить в свой диапазон и диапазон бандла; overlay-диапазон
+  — подмножество диапазона профиля.
+- `compat` — явный непустой список версий или `"*"`; пустой список не
+  является wildcard.
+- id профилей и overlays уникальны глобально; overlay перечисляется в
+  `overlays` профиля, его `format` совпадает с профилем, `platform` и
+  `xml_schema` совпадают либо являются допустимым обновлением в диапазоне,
+  `compat` — подмножество compat профиля, overlay без секций отвергается.
+- Монотонность overlay проверяется для `oracle_props` (все поля, включая
+  `event_data`) и `events` (имена и GUID): удалять/понижать свойства и события
+  базы нельзя. Остальные секции (`templates`, `contexts`, `item_meta`,
+  `std_pictures`, `std_commands`, `color_maps`, `attrs_settings`,
+  `profile_layout`) заменяются overlay целиком.
+- Resolved-варианты — база и комбинации `база+overlay`; у overlay-варианта
+  собственный id `<id-базы>+<id-overlay>` и effective-поля активного overlay
+  (`platform`, `platform_range`, `format`, `xml_schema`, `compat`,
+  `platform_version`).
+- С `--target` активные overlay определяются по их `platform_range`, затем
+  вариант сверяется с селекторами. Без `--target`, но с `--format`/`--xml`/
+  `--compat`, перебираются все варианты и каждый матчится по effective-полям;
+  полностью пустой селектор применяет все объявленные overlay профиля.
+- Manifest не может быть пустым; секции payload покрывают payload без
+  перекрытий и дыр; дубликаты ключей отвергаются; глубина AST ≤ 512;
+  непроверенный count не преаллоцируется (fallible `try_reserve`,
+  ограниченный `MAX_PREALLOC`). `CompiledBundle::to_bytes` сохраняет
+  manifest, overlays и payload побайтно.
+
+### `bundle-build`
+
+```sh
+bundle-build [--data <dir>] [--catalog <json>] [--out <file>] \
+  [--range | --range-85 | --only-85]
+```
+
+- по умолчанию: `--data data`, `--catalog tools/platform_logform_catalog.json`,
+  `--out tests/fixtures/platform-8.3.20.v8fb` (одиночный бандл 8.3.20);
+- `--range` — диапазонный бандл `>=8.3.20,<8.3.28`: база 8.3.20/4/49,
+  база 8.3.21/4/49 + overlay 8.3.22, база 8.3.23/4/50 + overlay 8.3.27;
+  каталоги `_8321`/`_8322`/`_8323`/`_8327` берутся из каталога файла
+  `--catalog`; по умолчанию `--out profiles/platform-range-8.3.20-8.3.27.v8fb`;
+- `--only-85` — отдельный бандл 8.5.4 `>=8.5.4,<8.6` (профиль 8.5.4, 4/59,
+  XML 2.22, 69/2939); по умолчанию `--out profiles/platform-8.5.4.v8fb`;
+- `--range-85` — combined-бандл `>=8.3.20,<8.6` (8.3-профили + 8.5.4), только
+  тестовая фикстура, в `bundles.json` не входит; по умолчанию
+  `--out tests/fixtures/platform-range-8.3.20-8.5.v8fb`;
+- режимы взаимоисключающие. Компилятор проверяет покрытие каталога и пишет
+  результат во временный файл в каталоге `--out`, проверяет SHA-256 и полное
+  декодирование, затем атомарно переименовывает. Сборка детерминирована.
+
+## Генерация данных `data/`
+
+Все таблицы в `data/` — собственные сгенерированные данные. Для обучения
+нужна установленная платформа 1С:Предприятие 8 в режиме Designer (загрузка
+`/LoadExternalDataProcessorOrReportFromFiles` и выгрузка
+`/DumpExternalDataProcessorOrReportToFiles`); в самом инструменте платформа не
+используется.
+
+### Общий pipeline
+
+1. `extract-platform-model` извлекает XDTO-каталог `logform` из ресурсов
+   платформы:
+
+   ```sh
+   cargo run --release --bin extract-platform-model -- \
+     --res <mngbase_root.res> --core-res <mngcore_root.res> \
+     --out tools/platform_logform_catalog.json
+   ```
+
+   Для 8.3.20 в каталоге 65 `objectTypes` и 94 `valueType`; каталоги
+   `_8321`/`_8322` (66/95/2384), `_8323` (66/2404), `_8327` (66/2405),
+   `_85` (69/130/2939) извлекаются аналогично.
+
+2. `gen-data` переносит базовые данные из эталонного проекта (в нём должны
+   быть `src/epf/<Имя>.xml`, каталог `<Имя>/` и `build/<Имя>.epf`):
+
+   ```sh
+   cargo run --release --bin gen-data -- --reference <каталог> --out data
+   ```
+
+   Результат: `templates_449.json`, `events.json`,
+   `attrs_settings_base64.txt`, `std_pictures.json`, `props_449.json`; схема
+   свойств — `tools/schema_449.json`.
+
+3. `oracle-schema` строит пробные исходники, а по собранным платформой EPF
+   вычисляет шаблоны, бинарные пути, кодеки и события:
+
+   ```sh
+   # 1. Базовые шаблоны и метаданные новых типов элементов
+   cargo run --release --bin oracle-schema -- emit-baseline <dir>
+   #    собрать платформой <dir>/out.epf
+   cargo run --release --bin oracle-schema -- learn-baseline <dir> data
+
+   # 2. Все свойства элементов + события + свойства Form
+   cargo run --release --bin oracle-schema -- emit-props <dir> <catalog.json>
+   #    собрать платформой <dir>/<ctx>/out.epf, FormEvents/out.epf, FormProps/out.epf
+   cargo run --release --bin oracle-schema -- learn-props <dir> <catalog.json> data
+
+   # 3. Карты цветов/стилей и стандартных картинок
+   cargo run --release --bin oracle-schema -- emit-color-map <dir>
+   #    собрать ColorMap/out.epf и FontMap/out.epf
+   cargo run --release --bin oracle-schema -- learn-color-map <dir> data
+
+   cargo run --release --bin oracle-schema -- emit-picture-map <dir> <names.txt>
+   #    собрать PictureMap/out.epf
+   cargo run --release --bin oracle-schema -- learn-picture-map <dir> data
+
+   # 4. Контекстная карта стандартных команд: ctx<TAB>command
+   cargo run --release --bin oracle-schema -- emit-command-map <dir> <names.tsv>
+   #    собрать <dir>/<ctx>/out.epf
+   cargo run --release --bin oracle-schema -- learn-command-map <dir> data
+   ```
+
+   `learn-baseline` определяет поколение 4/49 по результату платформенной
+   сборки (тела `Field` 59/`raw[0]=37` и `PDFDocumentField` 60 против 57/35 у
+   8.3.20), а не по наличию `<PDFDocumentField>` в исходном XML.
+
+### Наборы данных
+
+**4/49, 8.3.20.** `templates_449.json`, `templates_oracle_449.json`,
+`item_meta_449.json`, `oracle_props_449.json` (65 контекстов, 2272 свойства,
+включая 58 свойств `Form`), `color_maps_449.json`, `std_pictures_449.json`,
+`std_commands_449.json`, `props_449.json`, `events.json`,
+`attrs_settings_base64.txt`.
+
+**4/49, 8.3.21/8.3.22.** Каталоги `_8321`/`_8322` идентичны (66 `object_types`,
+95 `value_types`, 2384 свойства; добавлены `PDFDocumentField`, `Table` в
+контекстах, `GanttChartField.TableLocation`, `Table.AllowGettingCurrentRowURL`,
+enum `GanttChartTableLocation`). Данные:
+`templates_449_8321.json`, `templates_oracle_449_8321.json`,
+`item_meta_449_8321.json`, `oracle_props_449_8321.json` (66/2384, 17
+глобальных событий), `oracle_props_449_8322.json` (то же плюс
+`Table.Events.URLGetProcessing`/`URLListGetProcessing`; путь `Border`
+нормализован к слоту рамки). Шаблоны 8.3.21 и 8.3.22 идентичны: `Field`
+59/`raw0=37`, `PDFDocumentField` 60, Gantt `raw39` 12, `Table` 99,
+`FormTail` 23. Профиль 8.3.21 (`platform-8.3.21`, `[8.3.21,8.3.23)`, XML
+2.14, compat `["8.3.21","8.3.22"]`) содержит полные секции; overlay 8.3.22
+(`platform-8.3.22-overlay`, `[8.3.22,8.3.23)`, XML 2.15, compat `["8.3.22"]`)
+— только `oracle_props` и `profile_layout`; effective id —
+`platform-8.3.21+platform-8.3.22-overlay`. Общие с 8.3.20 карты
+переиспользуются и компилируются в самодостаточные секции профиля/overlay.
+
+**4/50, 8.3.23/8.3.27.** `templates_450.json`, `templates_oracle_450.json`,
+`item_meta_450.json`, `props_450.json`, `oracle_props_450.json` (66/2404);
+`templates_450_8327.json`, `templates_oracle_450_8327.json`,
+`item_meta_450_8327.json`, `oracle_props_450_8327.json` (66/2405); общие
+`color_maps_450.json`, `std_pictures_450.json`, `std_commands_450.json`,
+`events.json`, `attrs_settings_base64.txt`. База 8.3.23
+(`platform-8.3.23`, `[8.3.23,8.3.28)`, XML 2.16, 4/50) содержит полные
+секции; overlay 8.3.27 (`platform-8.3.27-overlay`, `[8.3.27,8.3.28)`, XML
+2.20, версия 80327) — только отличающиеся секции (`oracle_props` и
+`profile_layout`). XML-загрузчик 8.3.27 отвергает 25 из 30 событий
+`Table.Events`, но бинарный шаблон и каталог совпадают с 8.3.23, поэтому
+`oracle_props_450_8327.json` восстановлен из базы (все 30 событий с теми же
+GUID/путями), а монотонность overlay проверяется при сборке и загрузке.
+`learn-baseline`/`learn-props` учитывают layout 50 (`FormTail` 24 слота,
+`PDFDocumentField` с обязательными вложенными элементами 42/52/58 и новые
+свойства `InputField`/`GanttChartField`/`Table`/`Form`/`PDFDocumentField`).
+
+**4/59, 8.5.4.** Каталог `platform_logform_catalog_85.json` (69 `objectTypes`,
+130 `valueTypes`, 2939 свойств). Данные: `templates_459.json`,
+`templates_oracle_459.json`, `item_meta_459.json`, `props_459.json`,
+`oracle_props_459.json`, `color_maps_459.json`, `std_pictures_459.json`,
+`std_commands_459.json`, `attrs_settings_459.txt`. Генерация:
+
+```sh
+cargo run --release --bin oracle-schema -- emit-baseline <dir> 8.5
+#    собрать платформой <dir>/out.epf
+cargo run --release --bin oracle-schema -- learn-baseline <dir> data
+cargo run --release --bin oracle-schema -- emit-props <dir> tools/platform_logform_catalog_85.json
+#    собрать платформой <dir>/<ctx>/out.epf
+cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logform_catalog_85.json data
+```
+
+Профиль `platform-8.5.4` (4/59, XML 2.22, compat `8.5.4`, диапазон
+`>=8.5.4,<8.6`, контейнер `{216,0,{80504,0}}`, header v15, `props[0]=59`,
+`FormTail` 36 слотов, `Field` 74/`raw0=48`). Генератор воспроизводит 3
+свойства формы через реальные эффекты (`ScaleVariant` → слот 61,
+`WindowViewMode` → слот 55, `CreateButtonsGroupPicture` → слот 51) и 76
+записей панелей `RowActionsPanel`/`SelectedItemsActionsPanel` как
+`platform_rejected` (платформа молча отбрасывает явные панели). Часть свойств
+остаётся `noop` с валидацией по каталогу (enum/boolean/integer/decimal/
+string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
+неизвестный тип каталога — ошибка fail-closed.
+
+## Тестирование и golden-фикстуры
+
+Запуск: `cargo test`.
+
+- Unit-тесты в `src/` покрывают загрузчик и валидатор `.v8fb` (magic,
+  версия, SHA-256, границы секций, дубликаты ключей, hostile count,
+  `platform_range`/селекторы, round-trip, монотонность overlay), формат
+  контейнера, скобочный формат, auto-режим и CLI.
+- Integration-тесты в `tests/` проверяют профили 4/49, 4/50, 4/59 и overlay,
+  селекторы, покрытие каталогов (`catalog_coverage.rs`), CLI (`cli.rs`),
+  авто-режим (`cli_auto.rs`), устойчивость к враждебным входам
+  (`hostile_alloc.rs`).
+- Авто-режим тестируется без реального интернета: локальный HTTP-сервер на
+  `127.0.0.1:0`, `file://` и локальный каталог; проверяются выбор бандла,
+  кэш, `--offline`, `--refresh`, битый sha256, лимиты манифеста (512 записей,
+  1 MiB) и бандла (256 MiB), `.source`, пересечения `platform_range`, свип
+  временных файлов и конфликты режимов.
+- Все фикстуры в `tests/fixtures/` синтетические; реальные обработки в
+  репозиторий не входят. Golden `.epf`/`.erf` собраны платформами 1С
+  (8.3.20, 8.3.21, 8.3.22, 8.3.23, 8.3.27, 8.5.4); эквивалентность
+  проверяется структурно (дерево `form0`/скобочные структуры), а не только по
+  байтам. Тесты сверяют корневой `bundles.json` с релизными файлами
+  `profiles/` по sha256/size; test-only бандлы лежат в `tests/fixtures/`.
+  После пересборки бандлов обновите манифест.
+
+## Подготовка релиза
+
+1. Собрать релизные бандлы:
+
+   ```sh
+   cargo run --release --bin bundle-build -- --range \
+     --data data --catalog tools/platform_logform_catalog.json \
+     --out profiles/platform-range-8.3.20-8.3.27.v8fb
+   cargo run --release --bin bundle-build -- --only-85 \
+     --data data --catalog tools/platform_logform_catalog.json \
+     --out profiles/platform-8.5.4.v8fb
+   ```
+
+2. Убедиться, что `bundles.json` в корне репозитория содержит актуальные
+   `sha256` и `size` для `platform-range-8.3.20-8.3.27.v8fb` и
+   `platform-8.5.4.v8fb` (записи не пересекаются по `platform_range`).
+
+3. Приложить к GitHub Release с тегом три ассета: `bundles.json`,
+   `platform-range-8.3.20-8.3.27.v8fb` и `platform-8.5.4.v8fb`. При
+   `--bundle-url` по умолчанию
+   `https://github.com/OniVe/onec-form-tool/releases/latest/download`
+   манифест запрашивается как `<base>/bundles.json`, бандл — как
+   `<base>/<file>` (HTTP-клиент `ureq` с rustls, редиректы поддерживаются).
+
+4. Локальная проверка без релиза: скопировать `bundles.json` и оба `.v8fb` в
+   один каталог и запустить сборку с `--bundle-url ./<каталог>` или
+   `file:///...`. Combined-бандл `platform-range-8.3.20-8.5.v8fb` (`--range-85`)
+   остаётся тестовой фикстурой и в релизный манифест не входит.

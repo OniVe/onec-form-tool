@@ -1,0 +1,86 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.13">
+<AutoFillCheck>false</AutoFillCheck>
+<AutoTitle>false</AutoTitle>
+<Width>500</Width>
+<Height>300</Height>
+<Title><v8:item><v8:lang>ru</v8:lang><v8:content>Пробная форма 4/49</v8:content></v8:item></Title>
+<CommandBarLocation>Top</CommandBarLocation>
+<ScalingMode>Normal</ScalingMode>
+<ShowTitle>false</ShowTitle>
+<AutoSaveDataInSettings>Use</AutoSaveDataInSettings>
+<SettingsStorage>c6df0466-672c-4597-81dc-9d74b5768eee</SettingsStorage>
+<AutoCommandBar name="ФормаКоманднаяПанель" id="-1" DisplayImportance="High"><Enabled>false</Enabled><TitleTextColor>#FF0000</TitleTextColor></AutoCommandBar>
+<Events><Event name="OnCreateAtServer">ПриСозданииНаСервере</Event><Event name="OnOpen">ПриОткрытии</Event></Events>
+<CommandSet><ExcludedCommand>SaveValues</ExcludedCommand><ExcludedCommand>OK</ExcludedCommand><ExcludedCommand>Abort</ExcludedCommand></CommandSet>
+<CustomSettingsFolder>Поле1</CustomSettingsFolder>
+<GroupList>Кнопка1</GroupList>
+<MobileDeviceCommandBarContent><xr:Item><xr:Presentation/><xr:CheckState>0</xr:CheckState><xr:Value xsi:type="xs:string">Кнопка1</xr:Value></xr:Item></MobileDeviceCommandBarContent>
+<ChildItems>
+<InputField name="Поле1" id="1" DisplayImportance="High">
+<DataPath>Строка</DataPath>
+<CommandSet><ExcludedCommand>CancelEdit</ExcludedCommand></CommandSet>
+<Enabled>false</Enabled>
+<BackColor>#FF0000</BackColor>
+<Font faceName="Arial" height="10" bold="true" italic="false" underline="false" strikeout="false" kind="Absolute" scale="100"/>
+<Shortcut>Ctrl+S</Shortcut>
+<Mask>##</Mask>
+<MinValue xsi:type="xs:decimal">0</MinValue>
+<MaxValue xsi:type="xs:decimal">100</MaxValue>
+<ChoiceButtonPicture><xr:Ref>StdPicture.Document</xr:Ref><xr:LoadTransparent>true</xr:LoadTransparent></ChoiceButtonPicture>
+<AvailableTypes><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Fixed</v8:AllowedLength></v8:StringQualifiers></AvailableTypes>
+<ChoiceParameters><app:item name="Парам"><app:value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="xs:string">Значение</Value></app:value></app:item></ChoiceParameters>
+<ChoiceParameterLinks><xr:Link><xr:Name>Парам</xr:Name><xr:DataPath xsi:type="xs:string">Строка</xr:DataPath><xr:ValueChange>Clear</xr:ValueChange></xr:Link></ChoiceParameterLinks>
+<TypeLink><xr:DataPath>Строка</xr:DataPath><xr:LinkItem>0</xr:LinkItem></TypeLink>
+<ChoiceForm>Catalog.Склады.Form.ФормаВыбора</ChoiceForm>
+<ChoiceList><xr:Item><xr:Presentation/><xr:CheckState>0</xr:CheckState><xr:Value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="xs:string">Тест</Value></xr:Value></xr:Item></ChoiceList>
+<FooterDataPath>Строка</FooterDataPath>
+<UserVisible><xr:Common>false</xr:Common></UserVisible>
+<Events><Event name="OnChange">ПриИзменении</Event><Event name="AutoComplete">АвтоДополнение</Event></Events>
+<ContextMenu name="Поле1КонтекстноеМеню" id="2" DisplayImportance="Low"><Enabled>false</Enabled><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Меню</v8:content></v8:item></Title><Shortcut>F5</Shortcut><UserVisible><xr:Common>false</xr:Common></UserVisible></ContextMenu>
+<ExtendedTooltip name="Поле1РасширеннаяПодсказка" id="3"/>
+</InputField>
+<LabelDecoration name="Надпись1" id="4">
+<Border width="1"><v8ui:style xsi:type="v8ui:ControlBorderType">Single</v8ui:style></Border>
+<Title formatted="true"><v8:item><v8:lang>ru</v8:lang><v8:content>Заголовок</v8:content></v8:item></Title>
+<TextColor>style:BorderColor</TextColor>
+<Font ref="style:NormalTextFont" bold="false" italic="false" underline="false" strikeout="false" kind="StyleItem"/>
+<Shortcut>Alt+F4</Shortcut>
+<ContextMenu name="Надпись1КонтекстноеМеню" id="5"/>
+<ExtendedTooltip name="Надпись1РасширеннаяПодсказка" id="6"/>
+</LabelDecoration>
+<RadioButtonField name="Радио1" id="7">
+<BackColor>web:Gray</BackColor>
+<ChoiceList><xr:Item><xr:Presentation/><xr:CheckState>0</xr:CheckState><xr:Value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="xs:string">A</Value></xr:Value></xr:Item><xr:Item><xr:Presentation/><xr:CheckState>1</xr:CheckState><xr:Value xsi:type="FormChoiceListDesTimeValue"><Presentation/><Value xsi:type="xs:string">B</Value></xr:Value></xr:Item></ChoiceList>
+<ContextMenu name="Радио1КонтекстноеМеню" id="8"/>
+<ExtendedTooltip name="Радио1РасширеннаяПодсказка" id="9"/>
+</RadioButtonField>
+<CalendarField name="Календарь1" id="10">
+<BeginOfRepresentationPeriod>2020-01-02T03:04:05</BeginOfRepresentationPeriod>
+<Border width="1"><v8ui:style xsi:type="v8ui:ControlBorderType">Double</v8ui:style></Border>
+<Font bold="true" kind="AutoFont"/>
+<ContextMenu name="Календарь1КонтекстноеМеню" id="11"/>
+<ExtendedTooltip name="Календарь1РасширеннаяПодсказка" id="12"/>
+</CalendarField>
+<SpreadSheetDocumentField name="Табличный1" id="13">
+<Output>Disable</Output>
+<HorizontalScrollBar>DontUse</HorizontalScrollBar>
+<VerticalScrollBar>UseAlways</VerticalScrollBar>
+<BorderColor>win:ButtonText</BorderColor>
+<ContextMenu name="Табличный1КонтекстноеМеню" id="14"/>
+<ExtendedTooltip name="Табличный1РасширеннаяПодсказка" id="15"/>
+</SpreadSheetDocumentField>
+
+<Button name="Кнопка1" id="35"><Type>UsualButton</Type><CommandName>Form.StandardCommand.Close</CommandName><BackColor>#0000FF</BackColor><Shortcut>F12</Shortcut><ExtendedTooltip name="Кнопка1РасширеннаяПодсказка" id="36"/></Button>
+
+</ChildItems>
+<Attributes>
+<Attribute name="Объект" id="1"><Type><v8:Type>cfg:ExternalDataProcessorObject.Oracle449Form</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+<Attribute name="Строка" id="2"><Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type></Attribute>
+</Attributes>
+<Commands/>
+<Parameters>
+<Parameter name="ПарамСтрока"><Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>10</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type><KeyParameter>false</KeyParameter></Parameter>
+<Parameter name="ПарамЧисло"><Type><v8:Type>xs:decimal</v8:Type><v8:NumberQualifiers><v8:Digits>10</v8:Digits><v8:FractionDigits>2</v8:FractionDigits><v8:AllowedSign>Any</v8:AllowedSign></v8:NumberQualifiers></Type><KeyParameter>true</KeyParameter></Parameter>
+</Parameters>
+</Form>

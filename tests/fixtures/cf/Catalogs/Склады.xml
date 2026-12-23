@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.13">
+	<Catalog uuid="3732d6f9-2be1-4d1f-b6af-e6f41c153dcb">
+		<InternalInfo>
+			<xr:GeneratedType name="CatalogObject.Склады" category="Object"><xr:TypeId>c96071bb-d3b2-4524-afce-0d41c0a92464</xr:TypeId><xr:ValueId>9a0d6fa4-3aea-4d46-86e4-59c70a2f4719</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="CatalogRef.Склады" category="Ref"><xr:TypeId>d0a6489b-1569-4d47-9af9-2be7b1fb8d73</xr:TypeId><xr:ValueId>6de95f19-a518-44d4-9f17-eac37ca83de1</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="CatalogSelection.Склады" category="Selection"><xr:TypeId>1ee01913-503f-4c42-a30e-43f7c236ef4b</xr:TypeId><xr:ValueId>88d73c1e-b936-4a1a-ba1a-9611be5f8ea5</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="CatalogList.Склады" category="List"><xr:TypeId>c533c465-3f8a-424a-a2dd-c43f6be008da</xr:TypeId><xr:ValueId>e961b2fe-b41e-4b66-b6f3-1f720f5a6ccd</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="CatalogManager.Склады" category="Manager"><xr:TypeId>e482eccd-b0aa-4e19-bfbd-5d37fea00fae</xr:TypeId><xr:ValueId>7d1f30b5-7a1e-4f90-b90e-6c6e345041af</xr:ValueId></xr:GeneratedType>
+		</InternalInfo>
+		<Properties>
+			<Name>Склады</Name>
+		</Properties>
+	</Catalog>
+</MetaDataObject>

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.22">
+<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+
+<Events><Event name="OnCreateAtServer">ПриСозданииНаСервере</Event></Events>
+<ScaleVariant>Compact</ScaleVariant>
+<WindowViewMode>Normal</WindowViewMode>
+<CreateButtonsGroupPicture><xr:Ref>StdPicture.Document</xr:Ref><xr:LoadTransparent>true</xr:LoadTransparent></CreateButtonsGroupPicture>
+<ChildItems>
+<LabelField name="L1" id="200"><DataPath>Данные</DataPath></LabelField>
+<PictureField name="P1" id="201"><DataPath>Данные</DataPath></PictureField>
+<TextDocumentField name="D1" id="202"><DataPath>Данные</DataPath></TextDocumentField>
+<PDFDocumentField name="D2" id="203"><DataPath>Данные</DataPath></PDFDocumentField>
+<InputField name="F1" id="204"><DataPath>Данные</DataPath><Table name="T9" id="205"><ChildItems><InputField name="F2" id="206"><DataPath>Данные</DataPath></InputField></ChildItems></Table></InputField></ChildItems>
+<Attributes>
+<Attribute name="Объект" id="1"><Type><v8:Type>cfg:ExternalDataProcessorObject.Oracle459FormExtras</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+<Attribute name="Данные" id="2"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+</Attributes>
+<Commands/>
+</Form>

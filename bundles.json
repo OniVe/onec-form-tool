@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "bundles": [
+    {
+      "file": "platform-range-8.3.20-8.3.27.v8fb",
+      "sha256": "ad9251a4e5f1818aba519766181b7bf8c43394b19dd7d0a00ff2b744e8f96aaf",
+      "size": 1787926,
+      "platform_range": ">=8.3.20,<8.3.28"
+    },
+    {
+      "file": "platform-8.5.4.v8fb",
+      "sha256": "10acfdc6a2798154f3fec4db086179925dfcb1d44d305dd84e1f16f0e6b05846",
+      "size": 496585,
+      "platform_range": ">=8.5.4,<8.6"
+    }
+  ]
+}

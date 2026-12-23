@@ -1,0 +1,30 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.13">
+<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+<Events><Event name="OnCreateAtServer">ПриСозданииНаСервере</Event></Events>
+<ChildItems>
+<RadioButtonField name="RadioButtonField1" id="100"/>
+<CalendarField name="CalendarField1" id="101"/>
+<ChartField name="ChartField1" id="102"/>
+<SpreadSheetDocumentField name="SpreadSheetDocumentField1" id="103"><CommandSet><ExcludedCommand>Bold</ExcludedCommand></CommandSet></SpreadSheetDocumentField>
+<FormattedDocumentField name="FormattedDocumentField1" id="104"><CommandSet><ExcludedCommand>AlignCenter</ExcludedCommand></CommandSet></FormattedDocumentField>
+<DendrogramField name="DendrogramField1" id="105"/>
+<GanttChartField name="GanttChartField1" id="106"/>
+<GeographicalSchemaField name="GeographicalSchemaField1" id="107"/>
+<GraphicalSchemaField name="GraphicalSchemaField1" id="108"/>
+<HTMLDocumentField name="HTMLDocumentField1" id="109"/>
+<PeriodField name="PeriodField1" id="110"/>
+<PlannerField name="PlannerField1" id="111"/>
+<ProgressBarField name="ProgressBarField1" id="112"/>
+<TrackBarField name="TrackBarField1" id="113"/>
+<LabelDecoration name="LabelDecoration1" id="114"/>
+<PictureDecoration name="PictureDecoration1" id="115"/>
+<ButtonGroup name="ButtonGroup1" id="116"/>
+<ColumnGroup name="ColumnGroup1" id="117"/>
+<CommandBar name="CommandBar1" id="118"/>
+</ChildItems>
+<Attributes>
+<Attribute name="Объект" id="1"><Type><v8:Type>cfg:ExternalDataProcessorObject.Oracle449Types</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+</Attributes>
+<Commands/>
+</Form>

@@ -1,0 +1,34 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.16">
+<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+<Events><Event name="OnCreateAtServer">ПриСозданииНаСервере</Event></Events>
+<ChildItems>
+<InputField name="ПолеСоставное" id="100">
+<DataPath>Данные</DataPath>
+<AllowInputEmptyMultipleValues>true</AllowInputEmptyMultipleValues>
+<AllowMultipleValuesDuplicates>true</AllowMultipleValuesDuplicates>
+<MultipleValuesBackColor>#FF0000</MultipleValuesBackColor>
+<MultipleValuesTextColor>#00FF00</MultipleValuesTextColor>
+<MultipleValuesFont faceName="Arial" height="10" bold="true" italic="false" underline="false" strikeout="false" kind="Absolute" scale="100"/>
+<MultipleValuesHyperlink>true</MultipleValuesHyperlink>
+<MultipleValuePictureShape>Circle</MultipleValuePictureShape>
+<MultipleValuePictureSize>Large</MultipleValuePictureSize>
+<ShowCheckBoxesInDropList>true</ShowCheckBoxesInDropList>
+<AutofillHint>Email</AutofillHint>
+<ExtendedEditMultipleValues>true</ExtendedEditMultipleValues>
+<ChoiceParameterLinks><xr:Link><xr:Name>Тест</xr:Name><xr:DataPath xsi:type="xs:string">Данные</xr:DataPath><xr:ValueChange>Clear</xr:ValueChange></xr:Link></ChoiceParameterLinks>
+<Table name="ВложеннаяТаблица" id="150"><ChildItems><InputField name="ПолеТаблицы" id="151"><DataPath>Данные</DataPath></InputField></ChildItems></Table>
+</InputField>
+<InputField name="ПолеПути" id="600"><MultipleValueDataPath>Объект</MultipleValueDataPath><MultipleValuePictureDataPath>Объект</MultipleValuePictureDataPath><MultipleValuePresentDataPath>Объект</MultipleValuePresentDataPath></InputField>
+<PDFDocumentField name="PDFПоле" id="200"><DataPath>Данные</DataPath><Title><v8:item><v8:lang>ru</v8:lang><v8:content>PDF документ</v8:content></v8:item></Title></PDFDocumentField>
+<GanttChartField name="Гант" id="300"><TableLocation>Left</TableLocation><ValuesSelectionMode>Single</ValuesSelectionMode><IntervalsSelectionMode>Multiple</IntervalsSelectionMode><ShowHorizontalLinesFlag>true</ShowHorizontalLinesFlag><ShowVerticalLinesFlag>false</ShowVerticalLinesFlag></GanttChartField>
+<Table name="Таблица" id="400"><AllowGettingCurrentRowURL>false</AllowGettingCurrentRowURL><ChildItems><InputField name="ТЧПоле" id="401"><DataPath>Данные</DataPath></InputField></ChildItems></Table>
+<UsualGroup name="Группа" id="500"><Behavior>Auto</Behavior></UsualGroup>
+</ChildItems>
+<Attributes>
+<Attribute name="Объект" id="1"><Type><v8:Type>cfg:ExternalDataProcessorObject.Oracle450Features</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+<Attribute name="Данные" id="2"><Type><v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>0</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers></Type></Attribute>
+</Attributes>
+<Commands/>
+<SaveWindowSettings>false</SaveWindowSettings>
+</Form>

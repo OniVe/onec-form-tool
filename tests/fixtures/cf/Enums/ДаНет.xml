@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.13">
+	<Enum uuid="d07fe822-4285-4f2f-9381-c2ab125458b9">
+		<InternalInfo>
+			<xr:GeneratedType name="EnumRef.ДаНет" category="Ref"><xr:TypeId>c605f1ca-92e6-4ab5-908f-88e667fdaa43</xr:TypeId><xr:ValueId>217f9310-2304-4053-a678-66b79d829bd6</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="EnumManager.ДаНет" category="Manager"><xr:TypeId>07deba3b-d88e-417f-9aca-28bf9ae5f0a7</xr:TypeId><xr:ValueId>630d0ef1-67e3-4814-b333-64fdad6e7f97</xr:ValueId></xr:GeneratedType>
+			<xr:GeneratedType name="EnumList.ДаНет" category="List"><xr:TypeId>ab7930b6-3124-4396-9589-38996d105a55</xr:TypeId><xr:ValueId>cf23f7f8-4402-4310-979a-5d71986a943e</xr:ValueId></xr:GeneratedType>
+		</InternalInfo>
+		<Properties><Name>ДаНет</Name></Properties>
+	</Enum>
+</MetaDataObject>

@@ -1,0 +1,18 @@
+﻿<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:app="http://v8.1c.ru/8.2/managed-application/core" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:dcsset="http://v8.1c.ru/8.1/data-composition-system/settings" xmlns:ent="http://v8.1c.ru/8.1/data/enterprise" xmlns:lf="http://v8.1c.ru/8.2/managed-application/logform" xmlns:style="http://v8.1c.ru/8.1/data/ui/style" xmlns:sys="http://v8.1c.ru/8.1/data/ui/fonts/system" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:v8ui="http://v8.1c.ru/8.1/data/ui" xmlns:web="http://v8.1c.ru/8.1/data/ui/colors/web" xmlns:win="http://v8.1c.ru/8.1/data/ui/colors/windows" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.22">
+<AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+<Events><Event name="OnCreateAtServer">ПриСозданииНаСервере</Event></Events>
+<ShowCommandBar>true</ShowCommandBar>
+<ChildItems>
+<RepresentableDocumentField name="R1" id="200"><DataPath>Данные</DataPath><AppearanceInCard>Extended</AppearanceInCard><AutoEditMode>true</AutoEditMode><AutoWidthInTable>ByData</AutoWidthInTable><CellMark>IconCircle</CellMark><WidthInCard>Half</WidthInCard><MarkRequiredComplete>true</MarkRequiredComplete></RepresentableDocumentField>
+<InputField name="F1" id="201"><DataPath>Данные</DataPath><TextSize>Reduced</TextSize><AppearanceInCard>Extended</AppearanceInCard><CellMark>ShapeUnderTextOval</CellMark></InputField>
+<CheckBoxField name="C1" id="202"><DataPath>Данные</DataPath><TumblerRepresentation>Text</TumblerRepresentation></CheckBoxField>
+<Button name="B1" id="203"><ButtonImportance>Supplementary</ButtonImportance></Button>
+<Table name="T1" id="204"><ShowCommandBar>true</ShowCommandBar><RowActionsShowType>ShowOnHover</RowActionsShowType><CellHyperlinksRepresentation>ForAll</CellHyperlinksRepresentation><SaveColors>ByKeyForUser</SaveColors><InitialRowActivation>Activate</InitialRowActivation><MarkRequiredComplete>true</MarkRequiredComplete><CardBehaviorOnVerticalCompression>HideItems</CardBehaviorOnVerticalCompression><ChildItems><InputField name="F2" id="205"><DataPath>Данные</DataPath></InputField></ChildItems></Table>
+</ChildItems>
+<Attributes>
+<Attribute name="Объект" id="1"><Type><v8:Type>cfg:ExternalDataProcessorObject.Oracle459Features</v8:Type></Type><MainAttribute>true</MainAttribute></Attribute>
+<Attribute name="Данные" id="2"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>
+</Attributes>
+<Commands/>
+</Form>
