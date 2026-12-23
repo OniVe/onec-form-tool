@@ -74,6 +74,19 @@ fn stderr_text(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) {
+    std::fs::create_dir_all(dst).unwrap();
+    for entry in std::fs::read_dir(src).unwrap() {
+        let entry = entry.unwrap();
+        let target = dst.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir_recursive(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 #[test]
 fn onec_form_tool_help_exits_zero_and_usage_errors_exit_two() {
     for arg in ["--help", "-h", "help"] {
@@ -96,8 +109,8 @@ fn onec_form_tool_help_exits_zero_and_usage_errors_exit_two() {
         assert!(help.contains("ONEC_FORM_BUNDLE"), "{help}");
         assert!(help.contains("EPF_TOOL_BUNDLE"), "{help}");
         assert!(
-            help.contains("для локального источника или офлайна"),
-            "в help должна быть подсказка про локальный источник/офлайн: {help}"
+            help.contains("для локального источника") && help.contains("уже наполненным кэшем"),
+            "в help должна быть подсказка про локальный источник и offline только с наполненным кэшем: {help}"
         );
         assert!(
             help.contains("onec-form-tool mcp") && help.contains("inspect_bundle"),
@@ -131,7 +144,7 @@ fn onec_form_tool_build_help_exits_zero() {
         assert!(help.contains("Использование: onec-form-tool"), "{help}");
         assert!(help.contains("--bundle-url"), "{help}");
         assert!(
-            help.contains("для локального источника или офлайна"),
+            help.contains("для локального источника") && help.contains("уже наполненным кэшем"),
             "{help}"
         );
     }
@@ -239,6 +252,171 @@ fn onec_form_tool_build_requires_bundle_and_honors_bundle_sources() {
     assert_eq!(out.status.code(), Some(1));
     assert!(!Path::new(out_missing).exists());
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn output_cannot_overwrite_source_bundle_or_config_file() {
+    let dir = temp_dir("protect");
+    let source = fixture("Oracle449Nested.xml");
+    let source_bytes = std::fs::read(&source).unwrap();
+    let bundle = release("platform-range-8.3.20-8.3.27.v8fb");
+    let bundle_bytes = std::fs::read(&bundle).unwrap();
+
+    // Копия исходника со своим каталогом Forms/ — валидная сборка при output==source.
+    let src_copy = dir.join("Src.xml");
+    std::fs::copy(&source, &src_copy).unwrap();
+    copy_dir_recursive(&fixture("Oracle449Nested"), &dir.join("Src"));
+    let before = std::fs::read(&src_copy).unwrap();
+    let out = onec_form_tool(
+        &[
+            "build",
+            src_copy.to_str().unwrap(),
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "-o",
+            src_copy.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    let err = stderr_text(&out);
+    assert!(
+        err.contains("совпадает с исходником") && err.contains("запрещена"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&src_copy).unwrap(), before);
+    assert_eq!(std::fs::read(&source).unwrap(), source_bytes);
+
+    // output==bundle — запрещено, бандл не изменён.
+    let bundle_copy = dir.join("bundle.v8fb");
+    std::fs::copy(&bundle, &bundle_copy).unwrap();
+    let out = onec_form_tool(
+        &[
+            "build",
+            source.to_str().unwrap(),
+            "--bundle",
+            bundle_copy.to_str().unwrap(),
+            "--platform",
+            "8.3.23",
+            "-o",
+            bundle_copy.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    assert!(
+        stderr_text(&out).contains("совпадает с файлом бандла"),
+        "{}",
+        stderr_text(&out)
+    );
+    assert_eq!(std::fs::read(&bundle_copy).unwrap(), bundle_bytes);
+
+    // output==config (файл) — запрещено, файл не изменён.
+    let config_file = dir.join("cfg.dat");
+    std::fs::write(&config_file, b"CFG-SENTINEL").unwrap();
+    let out = onec_form_tool(
+        &[
+            "build",
+            source.to_str().unwrap(),
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--platform",
+            "8.3.23",
+            "--config",
+            config_file.to_str().unwrap(),
+            "-o",
+            config_file.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    assert!(
+        stderr_text(&out).contains("совпадает с файлом конфигурации"),
+        "{}",
+        stderr_text(&out)
+    );
+    assert_eq!(std::fs::read(&config_file).unwrap(), b"CFG-SENTINEL");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn output_is_written_atomically_and_preserved_on_failure() {
+    let dir = temp_dir("atomic-out");
+    let source = fixture("Oracle449Nested.xml");
+    let bundle = release("platform-range-8.3.20-8.3.27.v8fb");
+    let out_path = dir.join("Out.epf");
+
+    // Успешная перезапись существующего output.
+    std::fs::write(&out_path, b"OLD-CONTENT").unwrap();
+    let out = onec_form_tool(
+        &[
+            "build",
+            source.to_str().unwrap(),
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--platform",
+            "8.3.23",
+            "-o",
+            out_path.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
+    let built = std::fs::read(&out_path).unwrap();
+    assert_ne!(built, b"OLD-CONTENT");
+    let entries = onec_form_tool::container::read_epf(&out_path).unwrap();
+    assert!(!entries.is_empty());
+    assert_eq!(epf_version_code(&out_path), "{80323,0}");
+
+    // Ошибка сборки (битый XML) не портит старый output и не оставляет temp.
+    let broken = dir.join("Broken.xml");
+    std::fs::write(&broken, "<MetaDataObject><broken").unwrap();
+    let before = built.clone();
+    let out = onec_form_tool(
+        &[
+            "build",
+            broken.to_str().unwrap(),
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--platform",
+            "8.3.23",
+            "-o",
+            out_path.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    assert_eq!(std::fs::read(&out_path).unwrap(), before);
+
+    // Ошибка rename (output — существующий каталог) чистит временный файл.
+    let out_dir = dir.join("out-is-dir");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let out = onec_form_tool(
+        &[
+            "build",
+            source.to_str().unwrap(),
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--platform",
+            "8.3.23",
+            "-o",
+            out_dir.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    assert!(out_dir.is_dir());
+
+    let leftovers: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".tmp-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "остались временные файлы: {leftovers:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

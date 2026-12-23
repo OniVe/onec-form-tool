@@ -11,7 +11,10 @@
 - `src/build_api.rs` — общая логика сборки EPF/ERF для CLI и MCP: выбор
   режима, конфликты, бандл/профиль, сборка;
 - `src/mcp.rs` — stdio MCP-сервер (`onec-form-tool mcp`, `rmcp`): инструменты
-  `build`, `platforms`, `inspect_bundle`; ошибки — tool result `isError`;
+  `build`, `platforms`, `inspect_bundle`; ошибки выполнения — tool result
+  `isError`, неизвестный инструмент — protocol error `-32602`
+  (`invalid_params`); `build` выполняется в `spawn_blocking` и сериализуется
+  семафором, чтобы не блокировать runtime и не гонять запись output;
 - `src/auto_bundle.rs` — авто-режим `--target`: разбор `bundles.json`, выбор
   бандла по `platform_range`, кэш (`.source`, атомарная загрузка, свип
   временных файлов), источники `http(s)://`, `file://` и локальный каталог;
@@ -46,9 +49,12 @@ manifest/payload и SHA-256 payload. Manifest описывает `bundle_id`,
 `platform_range`, список профилей и overlays, версию/формат/layout и таблицу
 секций (смещения, длины, SHA-256). Payload состоит из предразобранных секций:
 `templates`, `item_meta`, `contexts`, `oracle_props`, `color_maps`, `events`,
-`std_pictures`, `std_commands`, `attrs_settings`, `profile_layout`. Во время
-сборки бандл загружается один раз за процесс; JSON и `brace::parse` для
-платформенных данных в рантайме не выполняются.
+`std_pictures`, `std_commands`, `attrs_settings`, `profile_layout`. В процессе
+бандл кэшируется по каноническому пути и отпечатку файла (длина + mtime): при
+замене файла (в т.ч. после `--refresh`) перечитывается, размер кэша ограничен
+(вытеснение); загрузка файла ограничена лимитом 256 MiB (`BUNDLE_MAX_BYTES`)
+до чтения по метаданным. JSON и `brace::parse` для платформенных данных в
+рантайме не выполняются.
 
 ### Профили и валидация
 
@@ -263,7 +269,11 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
 - Integration-тесты в `tests/` проверяют профили 4/49, 4/50, 4/59 и overlay,
   селекторы, покрытие каталогов (`catalog_coverage.rs`), CLI (`cli.rs`),
   авто-режим (`cli_auto.rs`), устойчивость к враждебным входам
-  (`hostile_alloc.rs`).
+  (`hostile_alloc.rs`), MCP (`mcp.rs`: схемы, аргументы, ошибки протокола,
+  замена бандла/кэш, конкурентные сборки, EOF).
+- Известное ограничение stdio-транспорта `rmcp`: строка с некорректным JSON
+  пропускается без JSON-RPC ответа (parse error не отправляется), следующий
+  валидный запрос обслуживается; EOF stdin завершает сервер с кодом 0.
 - Авто-режим тестируется без реального интернета: локальный HTTP-сервер на
   `127.0.0.1:0`, `file://` и локальный каталог; проверяются выбор бандла,
   кэш, `--offline`, `--refresh`, битый sha256, лимиты манифеста (512 записей,

@@ -15,7 +15,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const SERVER_NAME: &str = "onec-form-tool";
 
@@ -36,13 +36,16 @@ bundle > ONEC_FORM_BUNDLE > EPF_TOOL_BUNDLE); platform выбирает проф
 - platforms — справка о поддержке платформ, бандлах, форматах, XML-схемах, непокрытых версиях, \
 умолчаниях bundle_url/кэша и режимах.
 - inspect_bundle — сводка локального .v8fb: bundle_id, platform_range, sha256 payload, число overlays и \
-секций, список профилей (id, platform, format, xml_schema, compat, overlays, layout).
+секций, список resolved-профилей, включая эффективные overlay-варианты <base>+<overlay> \
+(id, platform, format, xml_schema, compat, active overlays, layout).
 
 Внимание: параметры путей (source, bundle, output, config, cache_dir) — локальные пути процесса сервера; \
 относительные пути разрешаются от его рабочего каталога. Авто-режим (target) может обращаться к сети \
 (по умолчанию на bundle_url) и писать в кэш; для полностью локальной работы используйте ручной режим \
-с bundle или авто-режим с локальным bundle_url/file:// и offline/cache_dir. Ошибки инструментов \
-возвращаются как tool result с isError=true; stdout занят только протоколом MCP.";
+с bundle или авто-режим с локальным bundle_url (каталог/file://) и cache_dir без offline (offline — \
+только для уже наполненного кэша). Неизвестный инструмент — protocol error JSON-RPC -32602 \
+(invalid_params); ошибки выполнения инструментов возвращаются как tool result с isError=true; \
+stdout занят только протоколом MCP.";
 
 struct OnecFormToolServer {
     tools: Vec<Tool>,
@@ -55,18 +58,44 @@ impl OnecFormToolServer {
         }
     }
 
-    async fn dispatch(&self, name: &str, args: Map<String, Value>) -> CallToolResult {
-        let outcome = match name {
-            "build" => run_build(args),
-            "platforms" => run_platforms(args),
-            "inspect_bundle" => run_inspect_bundle(args),
-            other => Err(format!("Неизвестный инструмент: {other}")),
-        };
-        match outcome {
-            Ok(value) => json_result(&value),
-            Err(message) => error_result(message),
+    async fn dispatch(
+        &self,
+        name: &str,
+        args: Map<String, Value>,
+    ) -> Result<CallToolResult, McpError> {
+        match name {
+            "build" => {
+                let _permit = build_semaphore().acquire().await.map_err(|error| {
+                    McpError::internal_error(format!("build: семафор сборки закрыт: {error}"), None)
+                })?;
+                let outcome = match tokio::task::spawn_blocking(move || run_build(args)).await {
+                    Ok(outcome) => outcome,
+                    Err(error) => Err(format!("build: сбой выполнения сборки: {error}")),
+                };
+                Ok(match outcome {
+                    Ok(value) => json_result(&value),
+                    Err(message) => error_result(message),
+                })
+            }
+            "platforms" => Ok(match run_platforms(args) {
+                Ok(value) => json_result(&value),
+                Err(message) => error_result(message),
+            }),
+            "inspect_bundle" => Ok(match run_inspect_bundle(args) {
+                Ok(value) => json_result(&value),
+                Err(message) => error_result(message),
+            }),
+            other => Err(McpError::invalid_params(
+                format!("Неизвестный инструмент (unknown tool): {other}"),
+                None,
+            )),
         }
     }
+}
+
+fn build_semaphore() -> &'static tokio::sync::Semaphore {
+    static BUILD_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+    BUILD_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(1))
 }
 
 impl ServerHandler for OnecFormToolServer {
@@ -90,17 +119,25 @@ impl ServerHandler for OnecFormToolServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = request.arguments.unwrap_or_default();
-        Ok(self.dispatch(&request.name, args).await.into())
+        Ok(self.dispatch(&request.name, args).await?.into())
     }
 }
 
 /// Запуск MCP-сервера по stdio. Логи — только в stderr.
 pub async fn run_stdio() -> Result<(), String> {
     eprintln!("[{SERVER_NAME}] MCP-сервер запущен (stdio)");
-    let running = OnecFormToolServer::new()
+    let running = match OnecFormToolServer::new()
         .serve(rmcp::transport::io::stdio())
         .await
-        .map_err(|e| format!("MCP: ошибка запуска: {e}"))?;
+    {
+        Ok(running) => running,
+        Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => {
+            // EOF до initialize (например, stdin=/dev/null) — штатное завершение.
+            eprintln!("[{SERVER_NAME}] MCP: stdin закрыт до initialize (EOF)");
+            return Ok(());
+        }
+        Err(e) => return Err(format!("MCP: ошибка запуска: {e}")),
+    };
     running
         .waiting()
         .await
@@ -200,8 +237,8 @@ bytes, bundle и profile (id, platform, format, xml_schema, compat, overlays, la
 fn platforms_tool() -> Tool {
     let description = "\
 Справка о поддержке платформ и бандлов: покрытые диапазоны (8.3.20–8.3.27, 8.5.4–8.5.x), имена .v8fb, \
-профили, форматы форм, XML-схемы, непокрытые версии, дефолтный bundle_url, каталог кэша, режимы и \
-селекторы профиля. Аргументов не требует.";
+профили, форматы форм, XML-схемы, непокрытые версии (включая <8.3.20 и 8.3.28–8.4.x), дефолтный \
+bundle_url, каталог кэша, режимы и селекторы профиля. Аргументов не требует.";
     Tool::new(
         "platforms".to_string(),
         description.to_string(),
@@ -212,7 +249,8 @@ fn platforms_tool() -> Tool {
 fn inspect_bundle_tool() -> Tool {
     let description = "\
 Показать сводку локального .v8fb-бандла: bundle_id, platform_range, payload_sha256, число overlays и \
-секций, список профилей (id, platform, platform_range, format, xml_schema, compat, overlays, layout).";
+секций, список resolved-профилей, включая эффективные overlay-варианты <base>+<overlay> \
+(id, platform, platform_range, format, xml_schema, compat, active overlays, layout).";
     let props = json!({
         "bundle": {
             "type": "string",
@@ -334,8 +372,7 @@ fn run_inspect_bundle(args: Map<String, Value>) -> Result<Value, String> {
     build_api::validate_bundle_extension(&path)?;
     let bundle = CompiledBundle::load_file(&path)?;
     let profiles: Vec<Value> = bundle
-        .profiles()
-        .iter()
+        .resolved_variants()
         .map(|profile| ProfileSummary::from_profile(profile).to_json())
         .collect();
     Ok(json!({
@@ -386,7 +423,7 @@ fn platforms_info() -> Value {
                 "notes": "Покрывает 8.5.4 и последующие 8.5.x (<8.6); 8.5.0–8.5.3 не покрыты."
             }
         ],
-        "uncovered": ["8.3.28–8.4.x", "8.5.0–8.5.3", "8.6+"],
+        "uncovered": ["8.3.0–8.3.19 (<8.3.20)", "8.3.28–8.4.x", "8.5.0–8.5.3", "8.6+"],
         "profile_selectors": {
             "platform": "версия платформы (например 8.3.23, 8.5.4.2072)",
             "format": ["4/49", "4/50", "4/59"],

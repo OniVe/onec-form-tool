@@ -2,8 +2,9 @@
 //!
 //! Бандл содержит один или несколько профилей платформы (например,
 //! `8.3.20` / форма `4/49`), предкомпилированные шаблоны в виде AST `Node`
-//! и таблицы свойств/кодеков. Во время сборки EPF бандл загружается один раз
-//! за процесс; JSON и скобочный формат в рантайме не разбираются.
+//! и таблицы свойств/кодеков. В процессе бандл кэшируется по каноническому
+//! пути и отпечатку файла (длина + mtime); при замене файла перечитывается.
+//! JSON и скобочный формат в рантайме не разбираются.
 //!
 //! Раскладка файла:
 //! - заголовок (46 байт): `V8FB`, версия формата, длина manifest, длина
@@ -22,6 +23,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 pub const MAGIC: [u8; 4] = *b"V8FB";
 pub const FORMAT_VERSION: u16 = 1;
@@ -1295,8 +1297,12 @@ impl CompiledBundle {
     }
 
     pub fn load_file(path: impl AsRef<Path>) -> Result<Self, String> {
-        let path = path.as_ref();
-        let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::load_file_limited(path.as_ref(), crate::auto_bundle::BUNDLE_MAX_BYTES)
+    }
+
+    /// Загрузка с явным лимитом размера файла (для тестов и защиты от OOM).
+    fn load_file_limited(path: &Path, limit: u64) -> Result<Self, String> {
+        let bytes = crate::auto_bundle::read_file_limited(path, limit)?;
         Self::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -1327,6 +1333,14 @@ impl CompiledBundle {
 
     pub fn profiles(&self) -> &[PlatformProfile] {
         &self.profiles
+    }
+
+    /// Все resolved-варианты профилей (база и комбинации `база+overlay`)
+    /// в порядке объявления профилей и масок overlay.
+    pub fn resolved_variants(&self) -> impl Iterator<Item = &PlatformProfile> {
+        self.variants
+            .iter()
+            .flat_map(|variants| variants.iter().map(|(_, profile)| profile))
     }
 
     pub fn payload_sha256(&self) -> [u8; 32] {
@@ -1499,22 +1513,70 @@ impl CompiledBundle {
     }
 }
 
-static PROCESS_BUNDLES: OnceLock<Mutex<HashMap<PathBuf, Arc<CompiledBundle>>>> = OnceLock::new();
+/// Максимум записей process-кэша бандлов (вытеснение произвольной записи).
+const PROCESS_BUNDLE_CACHE_MAX: usize = 8;
 
-/// Загрузка бандла один раз за процесс (кэш по каноническому пути файла).
+struct CachedBundle {
+    len: u64,
+    modified: Option<SystemTime>,
+    bundle: Arc<CompiledBundle>,
+}
+
+static PROCESS_BUNDLES: OnceLock<Mutex<HashMap<PathBuf, CachedBundle>>> = OnceLock::new();
+
+fn insert_cached_bundle(
+    cache: &mut HashMap<PathBuf, CachedBundle>,
+    key: PathBuf,
+    entry: CachedBundle,
+) -> Arc<CompiledBundle> {
+    if !cache.contains_key(&key) {
+        while cache.len() >= PROCESS_BUNDLE_CACHE_MAX {
+            let Some(victim) = cache.keys().next().cloned() else {
+                break;
+            };
+            cache.remove(&victim);
+        }
+    }
+    let bundle = entry.bundle.clone();
+    cache.insert(key, entry);
+    bundle
+}
+
+/// Загрузка бандла с кэшем за процессом по каноническому пути и отпечатку
+/// файла (длина + mtime). При замене файла по тому же пути (включая
+/// `--refresh` авто-режима) кэш перечитывает бандл; размер кэша ограничен.
 pub fn load_process(path: impl AsRef<Path>) -> Result<Arc<CompiledBundle>, String> {
     let path = path.as_ref();
     let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let before = std::fs::metadata(&key).map_err(|e| format!("{}: {e}", path.display()))?;
+    let fingerprint = (before.len(), before.modified().ok());
     let cache = PROCESS_BUNDLES.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(bundle) = guard.get(&key) {
-            return Ok(bundle.clone());
+        if let Some(cached) = guard.get(&key) {
+            if (cached.len, cached.modified) == fingerprint {
+                return Ok(cached.bundle.clone());
+            }
         }
     }
     let loaded = Arc::new(CompiledBundle::load_file(&key)?);
+    // Кэшируем, только если файл не изменился за время чтения.
+    let stable = std::fs::metadata(&key)
+        .ok()
+        .is_some_and(|meta| (meta.len(), meta.modified().ok()) == fingerprint);
+    if !stable {
+        return Ok(loaded);
+    }
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(guard.entry(key).or_insert(loaded).clone())
+    Ok(insert_cached_bundle(
+        &mut guard,
+        key,
+        CachedBundle {
+            len: fingerprint.0,
+            modified: fingerprint.1,
+            bundle: loaded,
+        },
+    ))
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -5669,10 +5731,9 @@ mod tests {
         assert!(bounded_capacity(1_000_000, 1, 1) <= 1);
     }
 
-    #[test]
-    fn load_process_reads_bundle_once_without_hot_reload() {
+    fn load_process_temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "onec-form-tool-load-process-{}-{}",
+            "onec-form-tool-load-process-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -5680,18 +5741,98 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn set_modified(path: &Path, time: SystemTime) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_modified(time).unwrap();
+    }
+
+    #[test]
+    fn load_process_cache_reloads_when_file_fingerprint_changes() {
+        let dir = load_process_temp_dir("reload");
         let path = dir.join("bundle.v8fb");
         std::fs::write(&path, fixture_bytes()).unwrap();
         let first = load_process(&path).unwrap();
         let second = load_process(&path).unwrap();
         assert!(Arc::ptr_eq(&first, &second));
-        // Подменяем файл: повторный вызов обязан вернуть закэшированный бандл
-        // без перечитывания/горячей подгрузки.
-        std::fs::write(&path, b"not a v8fb").unwrap();
+        assert_eq!(first.bundle_id(), "platform-8.3.20");
+
+        // Та же длина, но другой mtime и битое содержимое: кэш обязан
+        // перечитать файл и вернуть ошибку, а не старый бандл.
+        let mut broken = fixture_bytes();
+        broken[0] = b'X';
+        std::fs::write(&path, &broken).unwrap();
+        set_modified(&path, SystemTime::now() + std::time::Duration::from_secs(5));
+        let err = load_process(&path).unwrap_err();
+        assert!(err.contains("V8FB"), "{err}");
+
+        // Замена файла на другой валидный бандл (другая длина): перезагрузка.
+        let other_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("profiles")
+            .join("platform-8.5.4.v8fb");
+        let other = std::fs::read(&other_path).unwrap();
+        std::fs::write(&path, &other).unwrap();
+        set_modified(
+            &path,
+            SystemTime::now() + std::time::Duration::from_secs(10),
+        );
         let third = load_process(&path).unwrap();
-        assert!(
-            Arc::ptr_eq(&first, &third),
-            "кэш не должен перечитывать файл"
+        assert!(!Arc::ptr_eq(&first, &third));
+        assert_eq!(third.bundle_id(), "platform-8.5.4");
+
+        // Возврат исходного файла: снова перезагрузка.
+        std::fs::write(&path, fixture_bytes()).unwrap();
+        set_modified(
+            &path,
+            SystemTime::now() + std::time::Duration::from_secs(15),
+        );
+        let fourth = load_process(&path).unwrap();
+        assert_eq!(fourth.bundle_id(), "platform-8.3.20");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn process_cache_evicts_entries_over_limit() {
+        let fixture = Arc::new(fixture_bundle());
+        let mut cache: HashMap<PathBuf, CachedBundle> = HashMap::new();
+        for i in 0..(PROCESS_BUNDLE_CACHE_MAX + 3) {
+            let key = PathBuf::from(format!("bundle-{i}.v8fb"));
+            insert_cached_bundle(
+                &mut cache,
+                key,
+                CachedBundle {
+                    len: 1,
+                    modified: None,
+                    bundle: fixture.clone(),
+                },
+            );
+            assert!(cache.len() <= PROCESS_BUNDLE_CACHE_MAX);
+        }
+        assert_eq!(cache.len(), PROCESS_BUNDLE_CACHE_MAX);
+        let last = format!("bundle-{}.v8fb", PROCESS_BUNDLE_CACHE_MAX + 2);
+        assert!(cache.contains_key(Path::new(&last)));
+    }
+
+    #[test]
+    fn load_file_enforces_size_limit() {
+        assert_eq!(crate::auto_bundle::BUNDLE_MAX_BYTES, 256 * 1024 * 1024);
+        let dir = load_process_temp_dir("limit");
+        let path = dir.join("bundle.v8fb");
+        let bytes = fixture_bytes();
+        std::fs::write(&path, &bytes).unwrap();
+        let err = CompiledBundle::load_file_limited(&path, 1024).unwrap_err();
+        assert!(err.contains("лимит 1024"), "{err}");
+        assert_eq!(
+            CompiledBundle::load_file_limited(&path, bytes.len() as u64)
+                .unwrap()
+                .bundle_id(),
+            "platform-8.3.20"
+        );
+        assert_eq!(
+            CompiledBundle::load_file(&path).unwrap().bundle_id(),
+            "platform-8.3.20"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -187,6 +187,24 @@ pub fn execute(request: &BuildRequest) -> Result<BuildResult, BuildError> {
         Some(p) => PathBuf::from(p),
         None => Path::new("build").join(format!("{stem}.epf")),
     };
+    if same_path(&source, &output) {
+        return Err(BuildError::failure(format!(
+            "output '{}' совпадает с исходником '{}': перезапись исходного файла запрещена",
+            output.display(),
+            source.display()
+        )));
+    }
+    if let Some(config_raw) = request.config.as_deref() {
+        let config_path = Path::new(config_raw);
+        if !config_raw.trim().is_empty() && !config_path.is_dir() && same_path(&output, config_path)
+        {
+            return Err(BuildError::failure(format!(
+                "output '{}' совпадает с файлом конфигурации '{}': перезапись запрещена",
+                output.display(),
+                config_path.display()
+            )));
+        }
+    }
 
     let (selector_platform, bundle_path) = if let Some(target_raw) = request.target.as_deref() {
         let cache_dir = match &request.cache_dir {
@@ -226,6 +244,13 @@ pub fn execute(request: &BuildRequest) -> Result<BuildResult, BuildError> {
         let path = resolve_manual_bundle(request.bundle.as_deref()).map_err(BuildError::failure)?;
         (request.platform.clone(), path)
     };
+    if same_path(&output, &bundle_path) {
+        return Err(BuildError::failure(format!(
+            "output '{}' совпадает с файлом бандла '{}': перезапись бандла запрещена",
+            output.display(),
+            bundle_path.display()
+        )));
+    }
 
     let bundle = bundle::load_process(&bundle_path).map_err(BuildError::failure)?;
     let selector = ProfileSelector {
@@ -325,5 +350,70 @@ pub fn resolve_source(arg: &str) -> PathBuf {
         candidate
     } else {
         direct
+    }
+}
+
+fn normalize_path_for_compare(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(canonical_parent) = std::fs::canonicalize(parent) {
+            return canonical_parent.join(name);
+        }
+    }
+    auto_bundle::lexical_normalize_path(path)
+}
+
+/// Сравнение путей с канонизацией/лексической нормализацией и
+/// регистронезависимостью Windows (output vs source/bundle/config).
+fn same_path(a: &Path, b: &Path) -> bool {
+    let na = auto_bundle::strip_verbatim_prefix(&normalize_path_for_compare(a).to_string_lossy());
+    let nb = auto_bundle::strip_verbatim_prefix(&normalize_path_for_compare(b).to_string_lossy());
+    if na == nb {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        na.to_lowercase() == nb.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_path_handles_lexical_absolute_and_windows_case() {
+        let dir = std::env::temp_dir().join(format!(
+            "onec-form-tool-same-path-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("Source.xml");
+        std::fs::write(&source, b"<x/>").unwrap();
+        assert!(same_path(&source, &source));
+        assert!(same_path(
+            &source,
+            &dir.join("missing").join("..").join("Source.xml")
+        ));
+        assert!(same_path(&source, &Path::new(".").join(&source)));
+        assert!(!same_path(&source, &dir.join("Other.xml")));
+        #[cfg(windows)]
+        assert!(same_path(&source, &dir.join("SOURCE.XML")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

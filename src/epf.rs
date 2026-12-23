@@ -5,7 +5,9 @@ use crate::bundle::{CompiledBundle, PlatformProfile};
 use crate::container::{self, Entry};
 use crate::form::{self, FormBuilt, FormDescriptor};
 use crate::xml;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const CLASS_ATTR: &str = "2bcef0d1-0981-11d6-b9b8-0050bae0a95d";
 const CLASS_TEMPLATE: &str = "3daea016-69b7-4ed4-9453-127911372fe6";
@@ -53,12 +55,52 @@ pub fn build_epf_with_config<P: ProfileSource + ?Sized>(
 ) -> Result<(), String> {
     let config = resolve_config_root(source_xml, config_dir);
     let bytes = build_epf_bytes_with_config(source_xml, config.as_deref(), profile)?;
-    if let Some(parent) = output.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-        }
+    write_output_atomic(output, &bytes)?;
+    Ok(())
+}
+
+static OUTPUT_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Атомарная запись результата: временный файл в каталоге результата,
+/// запись+fsync, затем rename поверх существующего файла (на Windows
+/// `fs::rename` заменяет существующий файл). При ошибке временный файл
+/// удаляется, старый output не изменяется.
+fn write_output_atomic(output: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    std::fs::write(output, bytes).map_err(|e| format!("{}: {e}", output.display()))?;
+    let dir = parent.unwrap_or_else(|| Path::new("."));
+    let file_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("output");
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp = dir.join(format!(
+        ".{file_name}.tmp-{}-{}-{nanos}",
+        std::process::id(),
+        OUTPUT_TEMP_COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("{}: {error}", output.display()));
+    }
+    if let Err(error) = std::fs::rename(&temp, output) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(format!("{}: {error}", output.display()));
+    }
     Ok(())
 }
 

@@ -35,7 +35,7 @@ fn print_usage() {
         "  --bundle-url <URL> — база с bundles.json и .v8fb: http(s)://, file:// или локальный каталог; по умолчанию {DEFAULT_BUNDLE_URL}"
     );
     eprintln!(
-        "    Дефолтный URL — {DEFAULT_BUNDLE_URL}; для локального источника или офлайна используйте --bundle-url/--offline."
+        "    Дефолтный URL — {DEFAULT_BUNDLE_URL}; для локального источника используйте --bundle-url (без --offline), --offline — только с уже наполненным кэшем."
     );
     eprintln!(
         "  --cache-dir <dir> — каталог кэша; по умолчанию Windows: %LOCALAPPDATA%\\onec-form-tool\\bundles, Unix: $XDG_CACHE_HOME/onec-form-tool/bundles или $HOME/.cache/onec-form-tool/bundles"

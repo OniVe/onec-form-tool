@@ -794,7 +794,7 @@ impl Source {
     }
 }
 
-fn strip_verbatim_prefix(text: &str) -> String {
+pub(crate) fn strip_verbatim_prefix(text: &str) -> String {
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
     } else if let Some(rest) = text.strip_prefix(r"\\?\") {
@@ -805,7 +805,7 @@ fn strip_verbatim_prefix(text: &str) -> String {
 }
 
 /// Лексическая нормализация пути: абсолютный путь + удаление `.` и `..`.
-fn lexical_normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn lexical_normalize_path(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -847,7 +847,7 @@ fn normalize_stored_source_key(stored: &str) -> String {
 
 /// Прочитать локальный файл с лимитом размера (проверка метаданных и
 /// фактически прочитанных байт); при превышении — ошибка с лимитом.
-fn read_file_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn read_file_limited(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let meta = file
         .metadata()

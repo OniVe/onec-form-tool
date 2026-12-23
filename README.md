@@ -58,7 +58,7 @@ onec-form-tool build src/epf/Имя.xml --target 8.3.23
 или HTTP(S)) либо используйте ручной режим.
 
 ```sh
-# только локальный кэш, сеть запрещена
+# только локальный кэш (должен быть заранее наполнен), сеть запрещена
 onec-form-tool build src/epf/Имя.xml --target 8.3.23 --offline
 # свой источник: локальный каталог, file:// или HTTP(S)
 onec-form-tool build src/epf/Имя.xml --target 8.3.23 --bundle-url ./publish
@@ -68,6 +68,10 @@ onec-form-tool build src/epf/Имя.xml --target 8.3.23 --cache-dir ./.cache/bun
 # игнорировать кэш и заново скачать манифест и бандл (несовместим с --offline)
 onec-form-tool build src/epf/Имя.xml --target 8.3.23 --refresh
 ```
+
+`--offline` не использует `--bundle-url`: он читает только уже наполненный
+кэш (без кэша — ошибка). Локальный источник (`--bundle-url ./publish`,
+`file://` или HTTP(S)) используется **без** `--offline`.
 
 Для локального источника скопируйте `bundles.json` и нужные `.v8fb` из
 `profiles` в один каталог (например, `./publish`) и передайте
@@ -204,7 +208,7 @@ onec-form-tool build src/epf/Имя.xml --bundle tests/fixtures/platform-8.3.20.
 | 8.3.20–8.3.27 (`>=8.3.20,<8.3.28`) | `platform-range-8.3.20-8.3.27.v8fb` |
 | 8.5.4–8.5.x (`>=8.5.4,<8.6`) | `platform-8.5.4.v8fb` |
 
-Не покрыты: 8.3.28–8.4.x, 8.5.0–8.5.3, 8.6 и выше.
+Не покрыты: 8.3.0–8.3.19 (ниже 8.3.20), 8.3.28–8.4.x, 8.5.0–8.5.3, 8.6 и выше.
 
 ### Кэш и загрузка
 
@@ -242,6 +246,7 @@ onec-form-tool build src/epf/Имя.xml --bundle tests/fixtures/platform-8.3.20.
 
 8.3.24–8.3.26 контрактно покрыты диапазоном базы 8.3.23 (`>=8.3.23,<8.3.28`),
 но отдельно платформой не проверялись; их значения не входят в `compat`.
+Версии ниже 8.3.20 (8.3.0–8.3.19) не покрыты.
 
 ### Что поддерживается
 
@@ -311,9 +316,12 @@ onec-form-tool mcp --help
 ```
 
 stdout используется только для newline-разделённых JSON-RPC-сообщений MCP;
-логи и диагностика пишутся в stderr. Ошибки инструментов возвращаются как
+логи и диагностика пишутся в stderr. Ошибки выполнения инструментов возвращаются как
 tool result с `isError: true` (сервер продолжает работать), а не завершают
-процесс.
+процесс. Неизвестный инструмент — protocol error JSON-RPC `-32602`
+(`invalid_params`), без `result`. Строка с некорректным JSON пропускается
+транспортом `rmcp` без ответа (известное ограничение, см.
+[docs/development.md](docs/development.md)); сервер продолжает работать.
 
 Пример конфигурации MCP-клиента:
 
@@ -342,15 +350,23 @@ tool result с `isError: true` (сервер продолжает работат
   `platform_range`, `format`, `xml_schema`, `compat`, `overlays`, `layout`).
 - `platforms` — справка без аргументов: покрытые диапазоны и бандлы
   (`8.3.20–8.3.27`, `8.5.4–8.5.x`), профили, форматы, XML-схемы, непокрытые
-  версии, `bundle_url` и каталог кэша по умолчанию, режимы и селекторы.
+  версии (включая ниже 8.3.20 и 8.3.28–8.4.x), `bundle_url` и каталог кэша по
+  умолчанию, режимы и селекторы.
 - `inspect_bundle` — `{bundle}` (путь к локальному `.v8fb`) → `bundle_id`,
   `platform_range`, `payload_sha256`, число `overlays` и `sections`, массив
-  `profiles` (id, platform, format, xml_schema, compat, overlays, layout).
+  `profiles` — resolved-варианты профилей, включая эффективные overlay-варианты
+  `<base>+<overlay>` (id, platform, platform_range, format, xml_schema,
+  compat, активные `overlays`, layout). Для 8.3-бандла это 5 вариантов:
+  `platform-8.3.20`, `platform-8.3.21`,
+  `platform-8.3.21+platform-8.3.22-overlay`, `platform-8.3.23`,
+  `platform-8.3.23+platform-8.3.27-overlay` — они согласованы с тем, что
+  реально резолвит `build` (`platform` 8.3.22 → overlay 8.3.22, 8.3.27 →
+  overlay 8.3.27).
 
 Примеры аргументов `tools/call`:
 
 ```json
-{"source": "src/epf/Имя.xml", "target": "8.3.23", "offline": true}
+{"source": "src/epf/Имя.xml", "target": "8.3.23", "bundle_url": "./publish", "cache_dir": "./.cache/bundles"}
 {"source": "src/epf/Имя.xml", "bundle": "profiles/platform-range-8.3.20-8.3.27.v8fb", "platform": "8.3.23", "output": "build/Имя.epf"}
 {"bundle": "profiles/platform-8.5.4.v8fb"}
 ```
@@ -359,9 +375,11 @@ tool result с `isError: true` (сервер продолжает работат
 разрешаются от его рабочего каталога). Авто-режим `target` может обращаться к
 сети по `bundle_url` (по умолчанию `DEFAULT_BUNDLE_URL`) и писать в кэш; для
 полностью локальной работы используйте ручной режим с `bundle` или авто-режим
-с локальным `bundle_url`/`cache_dir` и `offline: true`. Конфликты режимов и
-недопустимые флаги возвращаются как ошибка инструмента с тем же смыслом, что
-и у CLI.
+с локальным `bundle_url` (каталог или `file://`) и `cache_dir` **без**
+`offline` (`offline` — только для уже наполненного кэша). Для ERF
+рекомендуется явно задавать `output` с расширением `.erf` (по умолчанию
+`build/<Имя>.epf`). Конфликты режимов и недопустимые флаги возвращаются как
+ошибка инструмента с тем же смыслом, что и у CLI.
 
 ## Лицензирование и происхождение данных
 
