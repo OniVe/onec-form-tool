@@ -1813,3 +1813,52 @@ fn cancelled_queued_build_does_not_start_and_ping_stays_responsive() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn deeply_nested_xml_is_a_tool_error_and_server_stays_alive() {
+    let dir = temp_dir("xml-depth");
+    let depth = 4_000;
+    let mut xml = String::new();
+    for _ in 0..depth {
+        xml.push_str("<a>");
+    }
+    xml.push('x');
+    for _ in 0..depth {
+        xml.push_str("</a>");
+    }
+    let deep_source = dir.join("deep.xml");
+    std::fs::write(&deep_source, xml).unwrap();
+    let out = dir.join("deep.epf");
+    let bundle = release("platform-range-8.3.20-8.3.27.v8fb");
+    let mut client = McpClient::start();
+
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": deep_source.to_string_lossy(),
+            "bundle": bundle.to_string_lossy(),
+            "platform": "8.3.23",
+            "output": out.to_string_lossy(),
+        }),
+    );
+    let text = assert_tool_error(&result, &["превышена максимальная глубина вложенности"]);
+    assert!(!text.contains("overflowed its stack"), "{text}");
+    assert!(!out.exists(), "out не должен создаваться при ошибке XML");
+
+    // Сервер продолжает отвечать: следующий валидный build успешен.
+    let good_out = dir.join("good.epf");
+    let good_source = fixture("Oracle449Nested.xml");
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": good_source.to_string_lossy(),
+            "bundle": bundle.to_string_lossy(),
+            "platform": "8.3.23",
+            "output": good_out.to_string_lossy(),
+        }),
+    );
+    let value = success_json(&result);
+    assert_eq!(value["ok"], true);
+    assert!(good_out.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

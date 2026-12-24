@@ -6,6 +6,9 @@
 
 use std::fmt::Write as _;
 
+/// Максимальная глубина вложенности списков `{...}` (корневой список = 1).
+pub const MAX_BRACE_DEPTH: usize = 512;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
     List(Vec<Node>),
@@ -38,20 +41,25 @@ pub fn parse(text: &str) -> Result<Node, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let bytes = text.as_bytes();
     let mut pos = 0usize;
-    parse_value(bytes, &mut pos).map_err(|e| format!("скобочный формат: {e} в позиции {pos}"))
+    parse_value(bytes, &mut pos, 0).map_err(|e| format!("скобочный формат: {e} в позиции {pos}"))
 }
 
-fn parse_value(bytes: &[u8], pos: &mut usize) -> Result<Node, String> {
+fn parse_value(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<Node, String> {
     skip_ws(bytes, pos);
     match bytes.get(*pos) {
-        Some(b'{') => parse_list(bytes, pos),
+        Some(b'{') => parse_list(bytes, pos, depth + 1),
         Some(b'"') => parse_quoted(bytes, pos).map(Node::Str),
         None => Err("неожиданный конец файла".into()),
         _ => parse_atom(bytes, pos),
     }
 }
 
-fn parse_list(bytes: &[u8], pos: &mut usize) -> Result<Node, String> {
+fn parse_list(bytes: &[u8], pos: &mut usize, depth: usize) -> Result<Node, String> {
+    if depth > MAX_BRACE_DEPTH {
+        return Err(format!(
+            "превышена максимальная глубина вложенности ({MAX_BRACE_DEPTH})"
+        ));
+    }
     debug_assert_eq!(bytes[*pos], b'{');
     *pos += 1;
     let mut out = Vec::new();
@@ -71,7 +79,7 @@ fn parse_list(bytes: &[u8], pos: &mut usize) -> Result<Node, String> {
             }
             _ => {}
         }
-        let value = parse_value(bytes, pos)?;
+        let value = parse_value(bytes, pos, depth)?;
         out.push(value);
         skip_ws(bytes, pos);
         match bytes.get(*pos) {
@@ -240,5 +248,29 @@ mod tests {
         assert_eq!(list[1], Node::string("a\"b"));
         assert_eq!(list[2], Node::string("line1\r\nline2"));
         assert_eq!(list[3], Node::atom("#base64:QUJDREVG"));
+    }
+
+    #[test]
+    fn depth_limit_accepts_limit_and_rejects_deeper() {
+        let at_limit = format!(
+            "{}{}",
+            "{".repeat(MAX_BRACE_DEPTH),
+            "}".repeat(MAX_BRACE_DEPTH)
+        );
+        let node = parse(&at_limit).expect("глубина == лимиту допустима");
+        assert!(matches!(node, Node::List(_)));
+
+        for depth in [MAX_BRACE_DEPTH + 1, 10_000] {
+            let too_deep = format!("{}{}", "{".repeat(depth), "}".repeat(depth));
+            let err = parse(&too_deep).unwrap_err();
+            assert!(
+                err.contains("превышена максимальная глубина вложенности"),
+                "depth={depth}: {err}"
+            );
+            assert!(
+                err.contains(&MAX_BRACE_DEPTH.to_string()),
+                "depth={depth}: {err}"
+            );
+        }
     }
 }

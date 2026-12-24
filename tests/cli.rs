@@ -256,6 +256,49 @@ fn onec_form_tool_build_requires_bundle_and_honors_bundle_sources() {
 }
 
 #[test]
+fn deeply_nested_xml_is_rejected_without_stack_overflow() {
+    let dir = temp_dir("xml-depth");
+    let depth = 10_000;
+    let mut xml = String::new();
+    for _ in 0..depth {
+        xml.push_str("<a>");
+    }
+    xml.push('x');
+    for _ in 0..depth {
+        xml.push_str("</a>");
+    }
+    let source = dir.join("deep.xml");
+    std::fs::write(&source, xml).unwrap();
+    let out_path = dir.join("deep.epf");
+    let bundle = release("platform-range-8.3.20-8.3.27.v8fb");
+    let out = onec_form_tool(
+        &[
+            "build",
+            source.to_str().unwrap(),
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--platform",
+            "8.3.23",
+            "-o",
+            out_path.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", stderr_text(&out));
+    let err = stderr_text(&out);
+    assert!(
+        err.contains("превышена максимальная глубина вложенности"),
+        "{err}"
+    );
+    assert!(!err.contains("overflowed its stack"), "{err}");
+    assert!(
+        !out_path.exists(),
+        "out не должен создаваться при ошибке XML"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn output_cannot_overwrite_source_bundle_or_config_file() {
     let dir = temp_dir("protect");
     let source = fixture("Oracle449Nested.xml");
