@@ -15,6 +15,19 @@ function signalNumber(signal) {
 }
 
 /**
+ * Код выхода launcher по результату дочернего процесса.
+ * POSIX: смерть от сигнала -> 128+N (N из os.constants.signals, fallback 1).
+ * Windows: signal в exit не приходит, код пробрасывается как есть (без эвристик).
+ */
+function mapExitCode(code, signal, platform = process.platform) {
+  if (code === null && signal && platform !== "win32") {
+    const number = signalNumber(signal);
+    return number === undefined ? 1 : 128 + number;
+  }
+  return code === null ? 1 : code;
+}
+
+/**
  * Аргументы бинарника: без аргументов запускается stdio MCP-сервер (`mcp`),
  * явные аргументы (`mcp`, `build ...`, `--help`, ...) передаются как есть.
  */
@@ -38,37 +51,28 @@ async function main() {
     windowsHide: true,
   });
 
-  let forwarded = null;
-  const forward = (signal) => {
-    // child.killed после первого kill остаётся true, поэтому ориентируемся на
-    // фактическое состояние процесса и пересылаем сигнал повторно.
-    if (child.exitCode === null && child.signalCode === null) {
-      forwarded = signal;
-      child.kill(signal);
-    }
-  };
-  process.on("SIGINT", () => forward("SIGINT"));
-  process.on("SIGTERM", () => forward("SIGTERM"));
+  // POSIX: пересылаем SIGINT/SIGTERM ребёнку, пока он жив; child.killed после
+  // первого kill остаётся true, поэтому ориентируемся на фактическое состояние
+  // процесса и пересылаем сигнал повторно.
+  // Windows: консольная группа сама доставляет Ctrl+C ребёнку, а child.kill()
+  // означает жёсткий TerminateProcess — не форвардим и не вешаем обработчики;
+  // ограничение: при Ctrl+C launcher завершается штатно средствами ОС.
+  if (process.platform !== "win32") {
+    const forward = (signal) => {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill(signal);
+      }
+    };
+    process.on("SIGINT", () => forward("SIGINT"));
+    process.on("SIGTERM", () => forward("SIGTERM"));
+  }
 
   child.on("error", (error) => {
     console.error(`onec-form-tool: не удалось запустить ${binary}: ${error.message}`);
     process.exitCode = 1;
   });
   child.on("exit", (code, signal) => {
-    if (code === null && signal) {
-      const number = signalNumber(signal);
-      process.exit(number === undefined ? 1 : 128 + number);
-    }
-    // Windows best-effort: TerminateProcess по пересланному сигналу не отдаёт
-    // signal в exit, а код 1 неотличим от обычной ошибки; мапим его в 128+N,
-    // только если сигнал был переслан. Без пересланного сигнала — passthrough.
-    if (process.platform === "win32" && forwarded !== null && code === 1) {
-      const number = signalNumber(forwarded);
-      if (number !== undefined) {
-        process.exit(128 + number);
-      }
-    }
-    process.exit(code === null ? 1 : code);
+    process.exit(mapExitCode(code, signal));
   });
 }
 
@@ -76,4 +80,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { buildArgs, signalNumber };
+module.exports = { buildArgs, signalNumber, mapExitCode };

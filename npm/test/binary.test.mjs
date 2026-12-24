@@ -12,17 +12,18 @@ const binary = (
   await import(pathToFileURL(path.join(here, "..", "lib", "binary.js")))
 ).default;
 const pkg = JSON.parse(await fsp.readFile(path.join(here, "..", "package.json"), "utf8"));
-const vendorDir = path.resolve(here, "..", "vendor");
 const version = binary.releaseTag().slice(1);
 
 const ENV_KEYS = [
   "ONEC_FORM_TOOL_BINARY",
   "ONEC_FORM_TOOL_DOWNLOAD_BASE",
+  "ONEC_FORM_TOOL_VENDOR_ROOT",
   "HOME",
   "USERPROFILE",
 ];
 let savedEnv;
 let fakeHome;
+let fakeVendorRoot;
 
 function startServer(routes) {
   let requests = 0;
@@ -63,9 +64,11 @@ beforeEach(async () => {
   delete process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE;
   // Изолируем кэш ~/.onec-form-tool от реального домашнего каталога.
   fakeHome = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-home-"));
+  // Изолируем vendor от общего npm/vendor (параллельные тест-файлы не конфликтуют).
+  fakeVendorRoot = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-vendor-"));
   process.env.HOME = fakeHome;
   process.env.USERPROFILE = fakeHome;
-  await fsp.rm(vendorDir, { recursive: true, force: true });
+  process.env.ONEC_FORM_TOOL_VENDOR_ROOT = fakeVendorRoot;
 });
 
 afterEach(async () => {
@@ -76,9 +79,11 @@ afterEach(async () => {
       process.env[key] = savedEnv[key];
     }
   }
-  await fsp.rm(vendorDir, { recursive: true, force: true });
   if (fakeHome) {
-    await fsp.rm(fakeHome, { recursive: true, force: true });
+    await fsp.rm(fakeHome, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+  }
+  if (fakeVendorRoot) {
+    await fsp.rm(fakeVendorRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   }
 });
 
@@ -176,7 +181,7 @@ test("downloads and verifies the binary for the current platform", async () => {
   process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE = server.url;
   try {
     const location = await binary.ensureBinary();
-    assert.equal(location, path.join(vendorDir, target.key, target.binary));
+    assert.equal(location, path.join(fakeVendorRoot, target.key, target.binary));
     assert.deepEqual(await fsp.readFile(location), payload);
     assert.equal(
       binary.parseChecksum(await fsp.readFile(`${location}.sha256`, "utf8")),
@@ -289,9 +294,14 @@ test("fails closed on checksum mismatch", async () => {
   try {
     await assert.rejects(binary.ensureBinary(), /sha256 не совпал/);
     await assert.rejects(
-      fsp.stat(path.join(vendorDir, target.key, target.binary)),
+      fsp.stat(path.join(fakeVendorRoot, target.key, target.binary)),
       /ENOENT/,
       "бинарник с неверным sha256 не должен записываться",
+    );
+    assert.deepEqual(
+      await fsp.readdir(fakeVendorRoot),
+      [],
+      "пустой vendor/<key> не должен оставаться после ошибки",
     );
   } finally {
     delete process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE;
@@ -304,6 +314,11 @@ test("reports missing release assets", async () => {
   process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE = server.url;
   try {
     await assert.rejects(binary.ensureBinary(), /HTTP 404/);
+    assert.deepEqual(
+      await fsp.readdir(fakeVendorRoot),
+      [],
+      "пустой vendor/<key> не должен оставаться после ошибки скачивания",
+    );
   } finally {
     delete process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE;
     await server.close();
@@ -348,22 +363,22 @@ test("matches .github/platforms.json platform keys and release asset names", asy
   assert.deepEqual([...seen].sort(), Object.keys(inputs).sort());
 });
 
-test("writableDestination prefers vendor and falls back to cache", async () => {
+test("writableDestination prefers vendor and falls back to cache without creating directories", async () => {
   const temp = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-dest-"));
   try {
     const vendor = path.join(temp, "pkg", "vendor", "key", "bin");
     const cache = path.join(temp, "home", ".onec-form-tool", version, "key", "bin");
     assert.equal(await binary.writableDestination(vendor, cache), vendor);
-    assert.ok((await fsp.stat(path.dirname(vendor))).isDirectory());
+    await assert.rejects(fsp.stat(path.dirname(vendor)), /ENOENT/);
 
     const blocker = path.join(temp, "blocked");
     await fsp.writeFile(blocker, "not a directory");
     const blockedVendor = path.join(blocker, "vendor", "key", "bin");
     const fallbackCache = path.join(temp, "home2", ".onec-form-tool", version, "key", "bin");
     assert.equal(await binary.writableDestination(blockedVendor, fallbackCache), fallbackCache);
-    assert.ok((await fsp.stat(path.dirname(fallbackCache))).isDirectory());
+    await assert.rejects(fsp.stat(path.dirname(fallbackCache)), /ENOENT/);
   } finally {
-    await fsp.rm(temp, { recursive: true, force: true });
+    await fsp.rm(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   }
 });
 
@@ -380,16 +395,18 @@ test("falls back to the user cache when the vendor path is unavailable", async (
   process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE = server.url;
   try {
     // vendor как файл: каталог vendor/<key>/ создать нельзя → должен выбраться кэш.
-    await fsp.writeFile(vendorDir, "not a directory");
+    const blockedVendorRoot = path.join(fakeHome, "vendor-blocked");
+    await fsp.writeFile(blockedVendorRoot, "not a directory");
+    process.env.ONEC_FORM_TOOL_VENDOR_ROOT = blockedVendorRoot;
     const location = await binary.ensureBinary();
     const expected = path.join(fakeHome, ".onec-form-tool", version, target.key, target.binary);
     assert.equal(location, expected);
     assert.deepEqual(await fsp.readFile(location), payload);
     assert.equal(binary.parseChecksum(await fsp.readFile(`${location}.sha256`, "utf8")), checksum);
+    assert.equal(await fsp.readFile(blockedVendorRoot, "utf8"), "not a directory");
   } finally {
     delete process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE;
     await server.close();
-    await fsp.rm(vendorDir, { recursive: true, force: true });
   }
 });
 
@@ -397,7 +414,7 @@ test("treats HTTP 429 as retryable and keeps other 4xx non-retryable", async () 
   const server = await startServer({
     "/retry": (request, response) => {
       if (requestsFor(server) === 1) {
-        response.writeHead(429, { "content-type": "text/plain" });
+        response.writeHead(429, { "content-type": "text/plain", "retry-after": "0" });
         response.end("slow down");
       } else {
         response.writeHead(200, { "content-type": "application/octet-stream" });
@@ -417,6 +434,24 @@ test("treats HTTP 429 as retryable and keeps other 4xx non-retryable", async () 
   } finally {
     await server.close();
   }
+});
+
+test("parses Retry-After seconds and HTTP dates and caps the delay", () => {
+  const now = Date.UTC(2026, 0, 1, 0, 0, 0);
+  assert.equal(binary.parseRetryAfter("0", now), 0);
+  assert.equal(binary.parseRetryAfter("2", now), 2000);
+  assert.equal(binary.parseRetryAfter(" 3 ", now), 3000);
+  assert.equal(binary.parseRetryAfter(new Date(now + 5000).toUTCString(), now), 5000);
+  assert.equal(binary.parseRetryAfter(new Date(now - 5000).toUTCString(), now), 0);
+  assert.equal(binary.parseRetryAfter("soon", now), null);
+  assert.equal(binary.parseRetryAfter("-1", now), null);
+  assert.equal(binary.parseRetryAfter("", now), null);
+  assert.equal(binary.parseRetryAfter(null, now), null);
+  assert.equal(binary.retryDelayMs(1, null), 300);
+  assert.equal(binary.retryDelayMs(1, 5000), 5000);
+  assert.equal(binary.retryDelayMs(1, 120000), 30000);
+  assert.equal(binary.retryDelayMs(1, -5), 300);
+  assert.equal(binary.MAX_RETRY_AFTER_MS, 30000);
 });
 
 test("fails closed when the download exceeds the size limit", async () => {
@@ -446,6 +481,39 @@ test("fails closed when the download exceeds the size limit", async () => {
   } finally {
     await server.close();
   }
+});
+
+test("readLimitedBody streams and aborts early without buffering the whole body", async () => {
+  let pulls = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) {
+      pulls += 1;
+      if (pulls > 1000) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(new Uint8Array(8));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  await assert.rejects(
+    binary.readLimitedBody(new Response(stream), "http://example.test/stream", 16),
+    /слишком большой/,
+  );
+  assert.equal(cancelled, true, "поток должен быть отменён при превышении лимита");
+  assert.ok(pulls <= 4, `чтение должно оборваться рано (pull=${pulls}), а не читать всё тело`);
+
+  assert.equal(
+    (await binary.readLimitedBody(new Response("ok"), "http://example.test/ok", 10)).toString(),
+    "ok",
+  );
+  assert.equal(
+    (await binary.readLimitedBody(new Response(null), "http://example.test/empty", 10)).length,
+    0,
+  );
 });
 
 test("warns about insecure non-local http mirrors", () => {
@@ -493,7 +561,128 @@ test("Windows rename conflict returns the valid destination", async () => {
       "временный файл должен быть удалён",
     );
   } finally {
-    await fsp.rm(temp, { recursive: true, force: true });
+    await fsp.rm(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
+  }
+});
+
+test("reuses a verified sibling binary created by a Windows rename conflict", async () => {
+  const target = binary.resolveTarget();
+  assert.ok(target, "тестовое окружение должно быть одной из поддерживаемых платформ");
+  const directory = path.join(fakeVendorRoot, target.key);
+  const destination = path.join(directory, target.binary);
+  const payload = Buffer.from("sibling payload");
+  const checksum = crypto.createHash("sha256").update(payload).digest("hex");
+  await fsp.mkdir(directory, { recursive: true });
+  await fsp.writeFile(destination, "other bytes");
+  const conflict = async (from, to) => {
+    if (to === destination) {
+      const error = new Error("busy");
+      error.code = "EBUSY";
+      throw error;
+    }
+    await fsp.rename(from, to);
+  };
+  const sibling = await binary.placeBinary({
+    destination,
+    payload,
+    checksum,
+    platform: "win32",
+    rename: conflict,
+  });
+  assert.notEqual(sibling, destination);
+
+  const server = await startServer({});
+  process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE = server.url;
+  try {
+    assert.equal(await binary.ensureBinary(), sibling, "валидный sibling должен переиспользоваться");
+    assert.equal(server.requests(), 0, "валидный sibling не должен требовать скачивания");
+  } finally {
+    delete process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE;
+    await server.close();
+  }
+});
+
+test("removes invalid siblings with a sidecar and leaves orphans without one", async () => {
+  const target = binary.resolveTarget();
+  assert.ok(target, "тестовое окружение должно быть одной из поддерживаемых платформ");
+  const assetName = target.asset(version);
+  const directory = path.join(fakeVendorRoot, target.key);
+  await fsp.mkdir(directory, { recursive: true });
+  const ext = path.extname(target.binary);
+  const stem = path.basename(target.binary, ext);
+  const invalid = path.join(directory, `${stem}.777.deadbeef${ext}`);
+  const orphan = path.join(directory, `${stem}.888.feedface${ext}`);
+  await fsp.writeFile(invalid, "corrupted sibling");
+  await fsp.writeFile(`${invalid}.sha256`, `${"c".repeat(64)}  ${path.basename(invalid)}\n`);
+  await fsp.writeFile(orphan, "in-progress sibling without sidecar");
+
+  const payload = crypto.randomBytes(512);
+  const checksum = crypto.createHash("sha256").update(payload).digest("hex");
+  const server = await startServer({
+    [`/${assetName}`]: { body: payload },
+    [`/${assetName}.sha256`]: { body: `${checksum}  ${assetName}\n` },
+  });
+  process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE = server.url;
+  try {
+    const location = await binary.ensureBinary();
+    assert.equal(location, path.join(directory, target.binary));
+    assert.deepEqual(await fsp.readFile(location), payload);
+    await assert.rejects(fsp.stat(invalid), /ENOENT/, "битый sibling с сайдкаром должен удаляться");
+    await assert.rejects(fsp.stat(`${invalid}.sha256`), /ENOENT/);
+    assert.ok(await fsp.stat(orphan), "sibling без сайдкара (возможная запись) не трогаем");
+  } finally {
+    delete process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE;
+    await server.close();
+  }
+});
+
+test("writeSidecar tolerates rename conflicts and cleans temp files", async () => {
+  const temp = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-sidecar-"));
+  try {
+    const destination = path.join(temp, "onec-form-tool.exe");
+    const checksum = "b".repeat(64);
+    await fsp.writeFile(destination, "bin");
+    await fsp.writeFile(`${destination}.sha256`, `${checksum}  onec-form-tool.exe\n`);
+
+    const alwaysConflict = async () => {
+      const error = new Error("busy");
+      error.code = "EPERM";
+      throw error;
+    };
+    await binary.writeSidecar(destination, checksum, { rename: alwaysConflict });
+    assert.equal(binary.parseChecksum(await fsp.readFile(`${destination}.sha256`, "utf8")), checksum);
+    assert.deepEqual(
+      (await fsp.readdir(temp)).filter((name) => name.includes(".tmp-")),
+      [],
+    );
+
+    await fsp.writeFile(`${destination}.sha256`, "broken\n");
+    let calls = 0;
+    const conflictOnce = async (from, to) => {
+      calls += 1;
+      if (calls === 1) {
+        const error = new Error("busy");
+        error.code = "EBUSY";
+        throw error;
+      }
+      await fsp.rename(from, to);
+    };
+    await binary.writeSidecar(destination, checksum, { rename: conflictOnce });
+    assert.equal(calls, 2, "после удаления битого сайдкара rename повторяется");
+    assert.equal(binary.parseChecksum(await fsp.readFile(`${destination}.sha256`, "utf8")), checksum);
+
+    const broken = async () => {
+      const error = new Error("cross-device");
+      error.code = "EXDEV";
+      throw error;
+    };
+    await assert.rejects(binary.writeSidecar(destination, checksum, { rename: broken }), /cross-device/);
+    assert.deepEqual(
+      (await fsp.readdir(temp)).filter((name) => name.includes(".tmp-")),
+      [],
+    );
+  } finally {
+    await fsp.rm(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   }
 });
 
@@ -537,7 +726,7 @@ test("Windows rename conflict picks a unique sibling when destination differs", 
       ].sort(),
     );
   } finally {
-    await fsp.rm(temp, { recursive: true, force: true });
+    await fsp.rm(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   }
 });
 
@@ -580,6 +769,6 @@ test("placeBinary rejects conflicts outside Windows and non-conflict errors", as
     const leftovers = (await fsp.readdir(directory)).filter((name) => name.includes(".tmp-"));
     assert.deepEqual(leftovers, []);
   } finally {
-    await fsp.rm(temp, { recursive: true, force: true });
+    await fsp.rm(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   }
 });

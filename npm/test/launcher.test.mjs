@@ -15,9 +15,10 @@ const launcher = path.resolve(
   "onec-form-tool.js",
 );
 const launcherModule = await import(pathToFileURL(launcher));
-const { buildArgs } = launcherModule.buildArgs
+const launcherExports = launcherModule.buildArgs
   ? launcherModule
   : launcherModule.default;
+const { buildArgs, mapExitCode } = launcherExports;
 
 function invoke(args, env, options = {}) {
   return run(process.execPath, [launcher, ...args], {
@@ -49,6 +50,20 @@ test("passes through the child exit code", async () => {
     (error) => ({ code: error.code }),
   );
   assert.equal(result.code, 7);
+});
+
+test("mapExitCode keeps Windows exit codes as-is and maps POSIX signals", () => {
+  assert.equal(mapExitCode(0, null, "win32"), 0);
+  assert.equal(mapExitCode(7, null, "win32"), 7);
+  assert.equal(mapExitCode(1, null, "win32"), 1, "win32 не должен мапить code 1 в 128+N");
+  assert.equal(mapExitCode(null, "SIGTERM", "win32"), 1);
+  assert.equal(mapExitCode(null, "SIGUNKNOWN", "linux"), 1);
+  assert.equal(mapExitCode(null, null, "linux"), 1);
+  assert.equal(mapExitCode(42, null, "linux"), 42);
+  if (process.platform !== "win32") {
+    assert.equal(mapExitCode(null, "SIGTERM", "linux"), 143);
+    assert.equal(mapExitCode(null, "SIGINT", "linux"), 130);
+  }
 });
 
 test("keeps stdout clean for MCP", async () => {
@@ -94,7 +109,7 @@ test("starts mcp with no arguments and forwards explicit arguments as-is", async
       "8.3.23",
     ]);
   } finally {
-    await fsp.rm(tempDir, { recursive: true, force: true });
+    await fsp.rm(tempDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 });
   }
 });
 

@@ -323,8 +323,11 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
 3. При бампе версии обновить её согласованно: `Cargo.toml`, `npm/package.json`,
    `server.json` (верхнеуровневый `version` и `packages[0].version`) и
    `.github/release-body.md` (`[X.Y.Z]`). Job `release` в `ci.yml` проверяет
-   совпадение версий `npm/package.json` и `server.json` с `Cargo.toml`/тегом,
-   а `npm-publish.yml` — совпадение `npm/package.json` с тегом.
+   совпадение версий `npm/package.json` и `server.json` с `Cargo.toml`/тегом
+   (`node -p`) и запускает офлайн-валидатор
+   `node npm/scripts/validate-server.js` (identity, схема, env), а
+   `npm-publish.yml` — совпадение identity/версий `npm/package.json` и
+   `server.json` с тегом до `npm publish`.
 
 4. К GitHub Release с тегом workflow прикладывает `bundles.json`,
    `platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.4.v8fb` и их `.sha256`
@@ -341,13 +344,18 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
 6. Публикация npm-пакета `onec-form-tool` и записи MCP Registry
    (`io.github.OniVe/onec-form-tool`) выполняется workflow
    `.github/workflows/npm-publish.yml` по тегу `v*` (или вручную
-   `workflow_dispatch` на теге `refs/tags/v*`): тесты обёртки, ожидание
-   полного набора ассетов GitHub Release, `npm publish` через OIDC trusted
-   publishing и публикация в MCP Registry через `mcp-publisher login github-oidc`.
+   `workflow_dispatch` на теге `refs/tags/v*`): тесты обёртки, валидация
+   `server.json` и проверка identity/версий до публикации, ожидание полного
+   набора ассетов GitHub Release, `npm publish` через OIDC trusted publishing,
+   публикация в MCP Registry через `mcp-publisher login github-oidc` и
+   проверка записи в реестре после публикации.
    Для `npm publish` нужна настройка trusted publisher на npm для пакета
    `onec-form-tool` (репозиторий `OniVe/onec-form-tool`, workflow
    `npm-publish.yml`). Локально `npm publish` не запускается; перед тегом
-   проверяются `cd npm && node --test` и `npm pack --dry-run` в `npm/`.
+   проверяются `cd npm && node --test`,
+   `node npm/scripts/validate-server.js` и `npm pack --dry-run` в `npm/`
+   (валидатор — dev-инструмент и в тарбол не входит: `files` содержит только
+   `scripts/install.js`).
 
 ## CI и публикация
 
@@ -369,7 +377,12 @@ Job `msrv` (ubuntu-latest) ставит Rust 1.89.0 и проверяет зая
 `needs` job `release`, поэтому релиз не публикуется при нарушении MSRV.
 
 Job `npm` (windows-latest и ubuntu-latest, Node 24) запускает `node --test` в
-каталоге `npm` — тесты обёртки без сети (локальный HTTP-сервер и fake-бинарник).
+каталоге `npm` — тесты обёртки без сети (локальный HTTP-сервер и fake-бинарник;
+каждый тест-файл использует собственный temp-каталог vendor через внутренний
+`ONEC_FORM_TOOL_VENDOR_ROOT` и не трогает `npm/vendor`) — и
+`node scripts/validate-server.js` (офлайн-валидация `server.json`). Job `npm`
+входит в `needs` job `release`, поэтому релиз гейтится тестами и валидатором
+обёртки.
 
 Список платформ — единый источник `.github/platforms.json` (7 платформ); из него
 `job platforms` строит матрицу сборки. `build-matrix` собирает все платформы на
@@ -401,5 +414,6 @@ python3 .github/scripts/test_platforms.py
 bash .github/scripts/test_release_state.sh
 bash -n .github/scripts/release-state.sh
 (cd npm && node --test)
+(cd npm && node scripts/validate-server.js)
 (cd npm && npm pack --dry-run)
 ```

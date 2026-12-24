@@ -35,7 +35,7 @@
   "files": [
     "bin",
     "lib",
-    "scripts",
+    "scripts/install.js",
     "README.md",
     "LICENSE-MIT",
     "LICENSE-APACHE",

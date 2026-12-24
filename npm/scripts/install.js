@@ -11,6 +11,8 @@ if (skipDownload || process.env.ONEC_FORM_TOOL_BINARY) {
   process.exit(0);
 }
 
+// vendorRoot попадает из внутреннего env ONEC_FORM_TOOL_VENDOR_ROOT (тесты);
+// в обычной установке это vendor/ внутри пакета с fallback в кэш.
 ensureBinary({ log: (line) => console.error(`onec-form-tool: ${line}`) })
   .then((location) => {
     console.error(`onec-form-tool: бинарник готов: ${location}`);
