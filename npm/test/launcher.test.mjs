@@ -18,7 +18,7 @@ const launcherModule = await import(pathToFileURL(launcher));
 const launcherExports = launcherModule.buildArgs
   ? launcherModule
   : launcherModule.default;
-const { buildArgs, mapExitCode } = launcherExports;
+const { buildArgs, mapExitCode, shouldForwardSignal } = launcherExports;
 
 function invoke(args, env, options = {}) {
   return run(process.execPath, [launcher, ...args], {
@@ -64,6 +64,15 @@ test("mapExitCode keeps Windows exit codes as-is and maps POSIX signals", () => 
     assert.equal(mapExitCode(null, "SIGTERM", "linux"), 143);
     assert.equal(mapExitCode(null, "SIGINT", "linux"), 130);
   }
+});
+
+test("shouldForwardSignal skips POSIX SIGINT on TTY and always forwards SIGTERM", () => {
+  assert.equal(shouldForwardSignal("SIGINT", { platform: "linux", stdinIsTTY: true }), false);
+  assert.equal(shouldForwardSignal("SIGINT", { platform: "linux", stdinIsTTY: false }), true);
+  assert.equal(shouldForwardSignal("SIGTERM", { platform: "linux", stdinIsTTY: true }), true);
+  assert.equal(shouldForwardSignal("SIGTERM", { platform: "linux", stdinIsTTY: false }), true);
+  assert.equal(shouldForwardSignal("SIGINT", { platform: "win32", stdinIsTTY: false }), false);
+  assert.equal(shouldForwardSignal("SIGTERM", { platform: "win32", stdinIsTTY: false }), false);
 });
 
 test("keeps stdout clean for MCP", async () => {

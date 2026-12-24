@@ -527,6 +527,46 @@ test("warns about insecure non-local http mirrors", () => {
   assert.equal(binary.insecureMirrorWarning("http://[::1]:8080"), null);
 });
 
+test("falls back to the user cache when writing to vendor fails", async () => {
+  const target = binary.resolveTarget();
+  assert.ok(target, "тестовое окружение должно быть одной из поддерживаемых платформ");
+  const assetName = target.asset(version);
+  const payload = crypto.randomBytes(512);
+  const checksum = crypto.createHash("sha256").update(payload).digest("hex");
+  const server = await startServer({
+    [`/${assetName}`]: { body: payload },
+    [`/${assetName}.sha256`]: { body: `${checksum}  ${assetName}\n` },
+  });
+  process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE = server.url;
+  let vendorAttempts = 0;
+  const place = async (args) => {
+    if (args.destination.startsWith(fakeVendorRoot)) {
+      vendorAttempts += 1;
+      await fsp.mkdir(path.dirname(args.destination), { recursive: true });
+      const error = new Error("disk full");
+      error.code = "ENOSPC";
+      throw error;
+    }
+    return binary.placeBinary(args);
+  };
+  try {
+    const location = await binary.ensureBinary({ placeBinary: place });
+    const expected = path.join(fakeHome, ".onec-form-tool", version, target.key, target.binary);
+    assert.equal(location, expected, "должен вернуться путь в кэше");
+    assert.equal(vendorAttempts, 1, "сначала была попытка записи в vendor");
+    assert.deepEqual(await fsp.readFile(location), payload);
+    assert.equal(binary.parseChecksum(await fsp.readFile(`${location}.sha256`, "utf8")), checksum);
+    await assert.rejects(
+      fsp.stat(path.join(fakeVendorRoot, target.key)),
+      /ENOENT/,
+      "пустой vendor/<key> должен быть подчищен",
+    );
+  } finally {
+    delete process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE;
+    await server.close();
+  }
+});
+
 test("Windows rename conflict returns the valid destination", async () => {
   const temp = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-place-"));
   try {

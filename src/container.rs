@@ -7,12 +7,15 @@
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
+use std::collections::HashSet;
 use std::io::Read;
 use std::io::Write;
 
 const END32: u32 = 0x7fff_ffff;
 const PAGE: usize = 0x200;
 const BLOCK_HEADER: usize = 31;
+/// Лимит размера документа/записи контейнера после распаковки (256 MiB).
+pub const MAX_DOCUMENT_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Entry {
@@ -226,9 +229,22 @@ fn read_block_header(bytes: &[u8], offset: usize) -> Result<Block, String> {
 
 fn read_document(bytes: &[u8], offset: usize) -> Result<Vec<u8>, String> {
     let first = read_block_header(bytes, offset)?;
+    if first.doc_size > MAX_DOCUMENT_BYTES {
+        return Err(format!(
+            "контейнер: документ слишком большой ({} байт, лимит {MAX_DOCUMENT_BYTES})",
+            first.doc_size
+        ));
+    }
     let mut left = first.doc_size;
     let mut want = first.block_size.min(left);
-    let mut out = Vec::with_capacity(first.doc_size);
+    if left > 0 && want == 0 {
+        return Err(format!(
+            "контейнер: нулевой размер блока в документе (смещение {offset})"
+        ));
+    }
+    // Ёмкость ограничена и лимитом, и фактическим размером входных данных:
+    // враждебный doc_size не приводит к огромной аллокации до чтения.
+    let mut out = Vec::with_capacity(first.doc_size.min(bytes.len()).min(MAX_DOCUMENT_BYTES));
     let end = first
         .data_start
         .checked_add(want)
@@ -239,13 +255,26 @@ fn read_document(bytes: &[u8], offset: usize) -> Result<Vec<u8>, String> {
     out.extend_from_slice(data);
     left -= want;
     let mut next = first.next;
+    let mut visited = HashSet::new();
+    visited.insert(offset);
     while left > 0 {
         if next == END32 {
             return Err(format!(
                 "контейнер: документ оборван (осталось {left} байт)"
             ));
         }
-        let block = read_block_header(bytes, next as usize)?;
+        let next_offset = next as usize;
+        if !visited.insert(next_offset) {
+            return Err(format!(
+                "контейнер: цикл в цепочке блоков документа (смещение {next_offset})"
+            ));
+        }
+        let block = read_block_header(bytes, next_offset)?;
+        if block.block_size == 0 {
+            return Err(format!(
+                "контейнер: нулевой размер блока в цепочке (смещение {next_offset})"
+            ));
+        }
         want = block.block_size.min(left);
         let end = block
             .data_start
@@ -261,12 +290,21 @@ fn read_document(bytes: &[u8], offset: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-pub fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
-    let mut dec = DeflateDecoder::new(data);
+fn inflate_limited(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    let mut dec = DeflateDecoder::new(data).take(limit as u64 + 1);
     let mut out = Vec::new();
     dec.read_to_end(&mut out)
         .map_err(|e| format!("deflate: {e}"))?;
+    if out.len() > limit {
+        return Err(format!(
+            "deflate: распакованный размер превышает лимит {limit} байт"
+        ));
+    }
     Ok(out)
+}
+
+pub fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
+    inflate_limited(data, MAX_DOCUMENT_BYTES)
 }
 
 pub fn deflate(data: &[u8]) -> Result<Vec<u8>, String> {
@@ -319,5 +357,58 @@ mod tests {
             assert_eq!(a.name, b.name);
             assert_eq!(a.data, b.data);
         }
+    }
+
+    fn header(doc_size: u32, block_size: u32, next: u32) -> Vec<u8> {
+        format!("\r\n{doc_size:08x} {block_size:08x} {next:08x} \r\n").into_bytes()
+    }
+
+    #[test]
+    fn document_cycle_and_no_progress_are_rejected_fast() {
+        // block_size=0: нет прогресса (цикл по next не нужен).
+        let mut bytes = header(100, 0, 0);
+        bytes.extend_from_slice(&[0u8; 8]);
+        let err = read_document(&bytes, 0).unwrap_err();
+        assert!(err.contains("нулевой размер блока"), "{err}");
+
+        // next на себя при block_size > 0.
+        let mut bytes = header(100, 4, 0);
+        bytes.extend_from_slice(b"abcd");
+        let started = std::time::Instant::now();
+        let err = read_document(&bytes, 0).unwrap_err();
+        assert!(err.contains("цикл"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+
+        // Цикл A -> B -> A.
+        let off_b = BLOCK_HEADER + 1;
+        let mut bytes = header(100, 1, off_b as u32);
+        bytes.push(b'a');
+        bytes.extend_from_slice(&header(100, 1, 0));
+        bytes.push(b'b');
+        let err = read_document(&bytes, 0).unwrap_err();
+        assert!(err.contains("цикл"), "{err}");
+    }
+
+    #[test]
+    fn huge_document_size_is_rejected_without_allocation() {
+        let mut bytes = header(u32::MAX, 0, END32);
+        bytes.extend_from_slice(b"data");
+        let err = read_document(&bytes, 0).unwrap_err();
+        assert!(err.contains("слишком большой"), "{err}");
+        assert!(err.contains(&MAX_DOCUMENT_BYTES.to_string()), "{err}");
+    }
+
+    #[test]
+    fn inflate_is_bounded_and_roundtrips() {
+        let payload = b"hello deflate".to_vec();
+        let packed = deflate(&payload).unwrap();
+        assert_eq!(inflate(&packed).unwrap(), payload);
+
+        let big = vec![0u8; 4096];
+        let packed_big = deflate(&big).unwrap();
+        assert!(inflate_limited(&packed_big, big.len()).is_ok());
+        let err = inflate_limited(&packed_big, 1024).unwrap_err();
+        assert!(err.contains("превышает лимит"), "{err}");
+        assert!(err.contains("1024"), "{err}");
     }
 }

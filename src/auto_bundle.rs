@@ -292,10 +292,22 @@ pub struct AutoOptions<'a> {
     pub target: &'a str,
     pub bundle_url: &'a str,
     /// Был ли `--bundle-url` задан явно (а не взят дефолтный URL).
+    /// Кэш теперь сверяется с источником всегда (см. `source_mismatch`);
+    /// поле сохранено для совместимости структуры параметров.
     pub bundle_url_explicit: bool,
     pub cache_dir: &'a Path,
     pub offline: bool,
     pub refresh: bool,
+}
+
+/// Кэш привязан к источнику: сохранённый `.source` должен совпадать с
+/// ключом текущего источника (включая дефолтный URL); отсутствие или
+/// нечитаемость `.source` — несовпадение.
+fn source_mismatch(source: &Source, stored_source: Option<&str>, source_key: &str) -> bool {
+    match stored_source {
+        Some(stored) => !source.matches_stored_key(stored, source_key),
+        None => true,
+    }
 }
 
 /// Вернуть путь к проверенному `.v8fb` в кэше, при необходимости скачав
@@ -324,20 +336,16 @@ pub fn ensure_bundle(options: &AutoOptions<'_>) -> Result<PathBuf, String> {
     let source = Source::parse(options.bundle_url)?;
     let source_key = source.key();
     let stored_source = load_stored_source(cache_dir);
-    // Явный --bundle-url делает кэш недействительным, если сохранённый
-    // источник отличается или отсутствует/нечитаем (источник неизвестен):
-    // после успешной загрузки .source будет создан/обновлён.
-    let source_mismatch = options.bundle_url_explicit
-        && match stored_source.as_deref() {
-            Some(stored) => !source.matches_stored_key(stored, &source_key),
-            None => true,
-        };
+    // Кэш привязан к источнику: смена источника (в т.ч. mirror -> default URL)
+    // инвалидирует кэш и перекачивает манифест, обновляя `.source`. --offline
+    // обработан выше и URL не разбирает.
+    let mismatch = source_mismatch(&source, stored_source.as_deref(), &source_key);
 
     // 1. Полностью валидный кэш (манифест + файл + sha256/размер) — без сети,
-    //    даже если сервер недоступен. Явно заданный --bundle-url, отличный от
-    //    сохранённого в кэше источника, делает кэш недействительным для запуска.
+    //    даже если сервер недоступен. Отличие текущего источника от
+    //    сохранённого в `.source` делает кэш недействительным для запуска.
     if !options.refresh
-        && !source_mismatch
+        && !mismatch
         && let Some(manifest) = &cached_manifest
         && let Ok(entry) = manifest.select(&target)
     {
@@ -349,7 +357,7 @@ pub fn ensure_bundle(options: &AutoOptions<'_>) -> Result<PathBuf, String> {
 
     // 2. Нужен свежий манифест: кэш-манифеста нет, он не покрывает target,
     //    повреждён/неполон, файл кэша отсутствует или не сошёлся с кэш-манифестом,
-    //    запрошен --refresh или сменился явный --bundle-url.
+    //    запрошен --refresh или сменился источник (`.source`).
     let manifest_desc = source.describe(MANIFEST_FILE);
     let bytes = source
         .read(MANIFEST_FILE, MANIFEST_MAX_BYTES)
@@ -1645,6 +1653,136 @@ mod tests {
         assert!(old_file.exists());
         assert!(old_tmp_like.exists());
         assert!(old_notes.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn source_mismatch_checks_stored_source_for_default_url_too() {
+        let default = Source::parse(DEFAULT_BUNDLE_URL).unwrap();
+        let key = default.key();
+        assert!(!source_mismatch(&default, Some(DEFAULT_BUNDLE_URL), &key));
+        assert!(source_mismatch(
+            &default,
+            Some("http://mirror.example/base"),
+            &key
+        ));
+        assert!(source_mismatch(&default, None, &key));
+    }
+
+    fn seed_cache(cache: &Path) {
+        fs::create_dir_all(cache).unwrap();
+        let bundle = b"bundle-payload";
+        fs::write(cache.join("a.v8fb"), bundle).unwrap();
+        let manifest = format!(
+            r#"{{"version":1,"bundles":[{{"file":"a.v8fb","sha256":"{}","size":{},"platform_range":">=8.3.20,<8.3.28"}}]}}"#,
+            sha256_hex(bundle),
+            bundle.len()
+        );
+        fs::write(cache.join(MANIFEST_FILE), manifest).unwrap();
+        fs::write(cache.join(SOURCE_FILE), DEFAULT_BUNDLE_URL).unwrap();
+    }
+
+    #[test]
+    fn non_explicit_source_change_invalidates_cache_and_rewrites_source() {
+        let dir = std::env::temp_dir().join(format!(
+            "onec-form-tool-source-switch-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = dir.join("cache");
+        let publish_a = dir.join("publish-a");
+        let publish_b = dir.join("publish-b");
+        fs::create_dir_all(&publish_a).unwrap();
+        fs::create_dir_all(&publish_b).unwrap();
+        let bundle_bytes = b"bundle-payload";
+        let manifest_a = format!(
+            r#"{{"version":1,"bundles":[{{"file":"a.v8fb","sha256":"{}","size":{},"platform_range":">=8.3.20,<8.3.28"}}]}}"#,
+            sha256_hex(bundle_bytes),
+            bundle_bytes.len()
+        );
+        let manifest_b = format!("{manifest_a}\n");
+        for (publish, manifest) in [(&publish_a, &manifest_a), (&publish_b, &manifest_b)] {
+            fs::write(publish.join("a.v8fb"), bundle_bytes).unwrap();
+            fs::write(publish.join(MANIFEST_FILE), manifest).unwrap();
+        }
+
+        let opts_a = AutoOptions {
+            target: "8.3.23",
+            bundle_url: publish_a.to_str().unwrap(),
+            bundle_url_explicit: false,
+            cache_dir: &cache,
+            offline: false,
+            refresh: false,
+        };
+        assert_eq!(ensure_bundle(&opts_a).unwrap(), cache.join("a.v8fb"));
+        let source_a = load_stored_source(&cache).unwrap();
+        assert_eq!(
+            fs::read_to_string(cache.join(MANIFEST_FILE)).unwrap(),
+            manifest_a
+        );
+
+        // Смена источника без --bundle-url (как mirror -> default): манифест
+        // перекачивается из нового источника, .source обновляется.
+        let opts_b = AutoOptions {
+            target: "8.3.23",
+            bundle_url: publish_b.to_str().unwrap(),
+            bundle_url_explicit: false,
+            cache_dir: &cache,
+            offline: false,
+            refresh: false,
+        };
+        assert_eq!(ensure_bundle(&opts_b).unwrap(), cache.join("a.v8fb"));
+        let source_b = load_stored_source(&cache).unwrap();
+        assert_ne!(source_a, source_b, ".source должен обновиться");
+        assert_eq!(
+            fs::read_to_string(cache.join(MANIFEST_FILE)).unwrap(),
+            manifest_b,
+            "манифест должен быть перечитан из нового источника"
+        );
+
+        // Тот же источник: cache-hit без чтения манифеста (файл удалён).
+        fs::remove_file(publish_b.join(MANIFEST_FILE)).unwrap();
+        assert_eq!(ensure_bundle(&opts_b).unwrap(), cache.join("a.v8fb"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_url_cache_hit_is_offline_and_offline_ignores_url() {
+        let dir = std::env::temp_dir().join(format!(
+            "onec-form-tool-default-cache-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cache = dir.join("cache");
+        seed_cache(&cache);
+
+        // default -> default: .source совпадает, валидный кэш — без сети.
+        let online = AutoOptions {
+            target: "8.3.23",
+            bundle_url: DEFAULT_BUNDLE_URL,
+            bundle_url_explicit: false,
+            cache_dir: &cache,
+            offline: false,
+            refresh: false,
+        };
+        assert_eq!(ensure_bundle(&online).unwrap(), cache.join("a.v8fb"));
+
+        // --offline по-прежнему берёт кэш без разбора URL.
+        let offline = AutoOptions {
+            target: "8.3.23",
+            bundle_url: "ftp://example.invalid/unsupported",
+            bundle_url_explicit: false,
+            cache_dir: &cache,
+            offline: true,
+            refresh: false,
+        };
+        assert_eq!(ensure_bundle(&offline).unwrap(), cache.join("a.v8fb"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

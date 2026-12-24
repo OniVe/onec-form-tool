@@ -17,6 +17,21 @@ const ATTEMPTS = 3;
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const MAX_RETRY_AFTER_MS = 30_000;
 const RENAME_CONFLICT_CODES = new Set(["EPERM", "EACCES", "EBUSY", "EEXIST"]);
+/** Ошибки записи в vendor, при которых пробуем fallback в кэш. */
+const VENDOR_FALLBACK_CODES = new Set([
+  "ENOSPC",
+  "EACCES",
+  "EPERM",
+  "EBUSY",
+  "EROFS",
+  "EDQUOT",
+  "ENOTDIR",
+  "EISDIR",
+  "EEXIST",
+  "EMFILE",
+  "ENFILE",
+  "EIO",
+]);
 /** Внутренний override корня vendor для тестов/вызова (не публичный контракт). */
 const VENDOR_ROOT_ENV = "ONEC_FORM_TOOL_VENDOR_ROOT";
 
@@ -412,7 +427,7 @@ async function placeBinary({
   return finalPath;
 }
 
-async function downloadBinary(target, destination, log) {
+async function downloadBinary(target, destination, log, place = placeBinary) {
   const baseUrl = downloadBaseUrl();
   const warning = insecureMirrorWarning(baseUrl);
   if (warning) {
@@ -431,7 +446,7 @@ async function downloadBinary(target, destination, log) {
       `sha256 не совпал для ${assetName}: ожидался ${checksum}, получен ${actual}`,
     );
   }
-  return placeBinary({ destination, payload, checksum });
+  return place({ destination, payload, checksum });
 }
 
 /** Проверяет записываемость каталога (или ближайшего существующего предка) без его создания. */
@@ -504,7 +519,15 @@ function resolveVendorRoot(vendorRoot) {
  * Тесты могут подменить платформу (`platform`/`arch`/`libc`) без изменения окружения.
  * `vendorRoot` (или внутренний env `ONEC_FORM_TOOL_VENDOR_ROOT`) подменяет корень vendor.
  */
-async function ensureBinary({ log = () => {}, platform, arch, libc, vendorRoot } = {}) {
+async function ensureBinary({
+  log = () => {},
+  platform,
+  arch,
+  libc,
+  vendorRoot,
+  placeBinary: placeOption,
+} = {}) {
+  const place = placeOption || placeBinary;
   const override = process.env.ONEC_FORM_TOOL_BINARY;
   if (override) {
     return override;
@@ -532,10 +555,19 @@ async function ensureBinary({ log = () => {}, platform, arch, libc, vendorRoot }
   }
   const destination = await writableDestination(vendor, cache);
   try {
-    return await downloadBinary(target, destination, log);
+    return await downloadBinary(target, destination, log, place);
   } catch (error) {
     const stopDir = destination === vendor ? vendorDirRoot : cacheDirRoot;
     await pruneEmptyDirs(path.dirname(destination), stopDir);
+    if (destination === vendor && error && VENDOR_FALLBACK_CODES.has(error.code)) {
+      log(`не удалось записать бинарник в vendor (${error.code}); пробую кэш`);
+      try {
+        return await downloadBinary(target, cache, log, place);
+      } catch (cacheError) {
+        await pruneEmptyDirs(path.dirname(cache), cacheDirRoot);
+        throw cacheError;
+      }
+    }
     throw error;
   }
 }

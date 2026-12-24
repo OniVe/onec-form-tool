@@ -194,6 +194,14 @@ pub fn execute(request: &BuildRequest) -> Result<BuildResult, BuildError> {
             source.display()
         )));
     }
+    let source_dir = source_base_dir(&source, stem);
+    if same_or_inside_path(&output, &source_dir) {
+        return Err(BuildError::failure(format!(
+            "output '{}' находится внутри каталога исходника '{}' (Forms/.../Form.xml, Form.xml, Module.bsl, Ext/ObjectModule.bsl): запись результата в каталог исходника запрещена",
+            output.display(),
+            source_dir.display()
+        )));
+    }
     if let Some(config_raw) = request.config.as_deref()
         && !config_raw.trim().is_empty()
     {
@@ -369,6 +377,15 @@ pub fn resolve_source(arg: &str) -> PathBuf {
     }
 }
 
+/// Каталог исходника `<source parent>/<stem>/` (Forms/*.xml, Form.xml,
+/// Module.bsl, Ext/ObjectModule.bsl) — его содержимое перезаписывать нельзя.
+fn source_base_dir(source: &Path, stem: &str) -> PathBuf {
+    match source.parent() {
+        Some(parent) => parent.join(stem),
+        None => PathBuf::from(stem),
+    }
+}
+
 fn normalize_path_for_compare(path: &Path) -> PathBuf {
     auto_bundle::normalize_path_for_compare(path)
 }
@@ -503,5 +520,27 @@ mod tests {
             ));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn output_guard_rejects_source_base_dir_and_allows_neighbours() {
+        let source = Path::new("src/epf/Demo.xml");
+        let base = source_base_dir(source, "Demo");
+        assert_eq!(base, Path::new("src/epf/Demo"));
+        assert!(same_or_inside_path(
+            Path::new("src/epf/Demo/Forms/Форма/Ext/Form.xml"),
+            &base
+        ));
+        assert!(same_or_inside_path(
+            Path::new("src/epf/Demo/Ext/ObjectModule.bsl"),
+            &base
+        ));
+        assert!(same_or_inside_path(&base, &base));
+        assert!(!same_or_inside_path(Path::new("src/epf/Demo.epf"), &base));
+        assert!(!same_or_inside_path(
+            Path::new("src/epf/Demo2/Forms/Form.xml"),
+            &base
+        ));
+        assert!(!same_or_inside_path(Path::new("build/Demo.epf"), &base));
     }
 }

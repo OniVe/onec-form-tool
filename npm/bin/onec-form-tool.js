@@ -28,6 +28,27 @@ function mapExitCode(code, signal, platform = process.platform) {
 }
 
 /**
+ * POSIX: SIGTERM форвардим всегда; SIGINT — только когда stdin не TTY.
+ * В терминале Ctrl+C доставляется всей группе процессов ОС, и пересылка
+ * обёрткой дала бы двойную доставку. Windows не форвардит сигналы (см. main).
+ */
+function shouldForwardSignal(
+  signal,
+  {
+    platform = process.platform,
+    stdinIsTTY = Boolean(process.stdin && process.stdin.isTTY),
+  } = {},
+) {
+  if (platform === "win32") {
+    return false;
+  }
+  if (signal === "SIGINT") {
+    return !stdinIsTTY;
+  }
+  return signal === "SIGTERM";
+}
+
+/**
  * Аргументы бинарника: без аргументов запускается stdio MCP-сервер (`mcp`),
  * явные аргументы (`mcp`, `build ...`, `--help`, ...) передаются как есть.
  */
@@ -51,9 +72,10 @@ async function main() {
     windowsHide: true,
   });
 
-  // POSIX: пересылаем SIGINT/SIGTERM ребёнку, пока он жив; child.killed после
-  // первого kill остаётся true, поэтому ориентируемся на фактическое состояние
-  // процесса и пересылаем сигнал повторно.
+  // POSIX: пересылаем SIGTERM всегда, SIGINT — только при stdin не-TTY
+  // (в терминале Ctrl+C уже доставлен группе ОС, без дублирования); child.killed
+  // после первого kill остаётся true, поэтому ориентируемся на фактическое
+  // состояние процесса и пересылаем сигнал повторно.
   // Windows: консольная группа сама доставляет Ctrl+C ребёнку, а child.kill()
   // означает жёсткий TerminateProcess — не форвардим и не вешаем обработчики;
   // ограничение: при Ctrl+C launcher завершается штатно средствами ОС.
@@ -63,8 +85,12 @@ async function main() {
         child.kill(signal);
       }
     };
-    process.on("SIGINT", () => forward("SIGINT"));
-    process.on("SIGTERM", () => forward("SIGTERM"));
+    if (shouldForwardSignal("SIGINT")) {
+      process.on("SIGINT", () => forward("SIGINT"));
+    }
+    if (shouldForwardSignal("SIGTERM")) {
+      process.on("SIGTERM", () => forward("SIGTERM"));
+    }
   }
 
   child.on("error", (error) => {
@@ -80,4 +106,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { buildArgs, signalNumber, mapExitCode };
+module.exports = { buildArgs, signalNumber, mapExitCode, shouldForwardSignal };

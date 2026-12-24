@@ -299,6 +299,88 @@ fn deeply_nested_xml_is_rejected_without_stack_overflow() {
 }
 
 #[test]
+fn output_cannot_overwrite_source_forms_or_module() {
+    let dir = temp_dir("source-guard");
+    let source_dir = dir.join("Oracle449Nested");
+    copy_dir_recursive(&fixture("Oracle449Nested"), &source_dir);
+    let source = dir.join("Oracle449Nested.xml");
+    std::fs::copy(fixture("Oracle449Nested.xml"), &source).unwrap();
+    let bundle = release("platform-range-8.3.20-8.3.27.v8fb");
+    let bundle = bundle.to_str().unwrap();
+    let source_s = source.to_str().unwrap();
+
+    let form_file = source_dir.join("Forms").join("Форма.xml");
+    let form_before = std::fs::read(&form_file).unwrap();
+    for (tag, out_path) in [
+        ("form", form_file.clone()),
+        ("module", source_dir.join("Ext").join("ObjectModule.bsl")),
+    ] {
+        let out = onec_form_tool(
+            &[
+                "build",
+                source_s,
+                "--bundle",
+                bundle,
+                "--platform",
+                "8.3.23",
+                "-o",
+                out_path.to_str().unwrap(),
+            ],
+            None,
+        );
+        assert_eq!(out.status.code(), Some(1), "{tag}: {}", stderr_text(&out));
+        let err = stderr_text(&out);
+        assert!(
+            err.contains("каталога исходника") && err.contains("запрещена"),
+            "{tag}: {err}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(&form_file).unwrap(),
+        form_before,
+        "Form.xml не должен перезаписываться"
+    );
+
+    // Соседний файл и отдельный каталог вне base_dir разрешены.
+    let neighbor_file = dir.join("Oracle449Nested-out.epf");
+    let out = onec_form_tool(
+        &[
+            "build",
+            source_s,
+            "--bundle",
+            bundle,
+            "--platform",
+            "8.3.23",
+            "-o",
+            neighbor_file.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
+    assert!(neighbor_file.is_file());
+
+    let neighbor_dir = dir.join("Other");
+    std::fs::create_dir_all(&neighbor_dir).unwrap();
+    let neighbor_out = neighbor_dir.join("out.epf");
+    let out = onec_form_tool(
+        &[
+            "build",
+            source_s,
+            "--bundle",
+            bundle,
+            "--platform",
+            "8.3.23",
+            "-o",
+            neighbor_out.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
+    assert!(neighbor_out.is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn output_cannot_overwrite_source_bundle_or_config_file() {
     let dir = temp_dir("protect");
     let source = fixture("Oracle449Nested.xml");
