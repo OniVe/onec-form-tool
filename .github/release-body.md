@@ -32,4 +32,4 @@
 
 Ниже — SHA256-суммы всех ассетов (секция добавляется автоматически).
 
-Подробности — в [README.md](https://github.com/OniVe/onec-form-tool/blob/main/README.md).
+Подробности — в [README.md](https://github.com/OniVe/onec-form-tool/blob/master/README.md).
