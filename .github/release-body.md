@@ -1,30 +1,33 @@
-## [0.1.0](https://github.com/OniVe/onec-form-tool/releases/tag/v0.1.0)
+## [0.1.1](https://github.com/OniVe/onec-form-tool/releases/tag/v0.1.1)
 
-Первый публичный релиз: автономный CLI и MCP-сервер для сборки внешних обработок
-(`.epf`) и внешних отчётов (`.erf`) 1С:Предприятие 8 из исходников Designer XML —
-без установленной платформы 1С при сборке, Python, сервера и телеметрии.
+Релиз npm-обёртки `onec-form-tool`: пакет публикуется в npm и MCP Registry
+(`io.github.OniVe/onec-form-tool`, npm identifier `onec-form-tool`). Ядро CLI/MCP
+и поддерживаемые форматы/платформы соответствуют 0.1.0.
 
 **Что нового**
 
-- **CLI `build`**: сборка `.epf`/`.erf` из XML-исходников; авто-режим `--target <версия>`
-  выбирает единственный подходящий бандл по `platform_range` из `bundles.json`,
-  проверяет sha256 и размер, кэширует манифест и бандл, поддерживает `--bundle-url`,
-  `--offline`, `--refresh` и `--cache-dir`.
-- **Ручной режим**: `--platform` / `--bundle` и переменные окружения — полностью
-  офлайн, без сети и кэша.
-- **MCP-сервер (stdio)**: `onec-form-tool mcp` с инструментами `build`, `platforms`,
-  `inspect_bundle`.
-- **Платформы**: 1С:Предприятие 8.3.20–8.3.27 (профили 4/49 и 4/50, XML 2.13–2.20)
-  и 8.5.4 (профиль 4/59, XML 2.22); форматы управляемых форм 4/49, 4/50, 4/59.
+- **npm-обёртка `onec-form-tool`**: `npx -y onec-form-tool` или
+  `npm i -g onec-form-tool`; без аргументов запускается stdio MCP-сервер (`mcp`),
+  явные аргументы (`--help`, `build …`) передаются нативному бинарнику.
+- **Автоскачивание бинарника**: обёртка скачивает платформенный бинарник из
+  ассетов этого релиза (Windows x64/arm64, Linux x64 gnu/musl, Linux arm64,
+  macOS arm64/x64) и сверяет sha256 по файлу `.sha256` (fail-closed);
+  `vendor/` внутри пакета или кэш `~/.onec-form-tool/<версия>/<платформа>/`.
+- **MCP Registry**: запись `io.github.OniVe/onec-form-tool` с npm-пакетом
+  `onec-form-tool` (stdio).
+- **CLI/MCP-ядро и форматы** — без изменений относительно 0.1.0: платформы
+  1С:Предприятие 8.3.20–8.3.27 (профили 4/49, 4/50, XML 2.13–2.20) и 8.5.4
+  (4/59, XML 2.22); инструменты MCP `build`, `platforms`, `inspect_bundle`.
 - **Без телеметрии**; Windows и Unix.
 
 **Установка**
 
-Скачайте архив или сырой бинарник под вашу платформу из ассетов ниже; рядом с каждым
-файлом — `.sha256`. Для авто-режима `--bundle-url` по умолчанию указывает на
-`https://github.com/OniVe/onec-form-tool/releases/latest/download`, поэтому в релиз
-также входят данные: `bundles.json` и профили `platform-range-8.3.20-8.3.27.v8fb`,
-`platform-8.5.4.v8fb` (с `.sha256`).
+Как и раньше, доступны архив и сырой бинарник под вашу платформу из ассетов
+ниже; рядом с каждым файлом — `.sha256`. Для авто-режима `--bundle-url` по
+умолчанию указывает на
+`https://github.com/OniVe/onec-form-tool/releases/latest/download`, поэтому в
+релиз также входят данные: `bundles.json` и профили
+`platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.4.v8fb` (с `.sha256`).
 
 - Контрольные суммы: `certutil -hashfile <файл> SHA256` (Windows),
   `sha256sum -c <файл>.sha256` (Linux) или `shasum -a 256 -c <файл>.sha256` (macOS)

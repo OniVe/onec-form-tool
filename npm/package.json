@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
   "name": "onec-form-tool",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpName": "io.github.OniVe/onec-form-tool",
   "description": "MCP server and CLI for building 1C:Enterprise external data processors (.epf) and reports (.erf) from Designer XML. Installs the native onec-form-tool binary (Windows x64/arm64, Linux x64 gnu/musl, Linux arm64, macOS arm64/x64) and runs it; without arguments it starts the stdio MCP server.",
   "license": "MIT OR Apache-2.0",
