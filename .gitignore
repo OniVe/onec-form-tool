@@ -1,5 +1,7 @@
 /target
 /build
+/bench/
+/reports/
 .local/
 /npm/vendor/
 /npm/node_modules/
