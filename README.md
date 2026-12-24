@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/OniVe/onec-form-tool/actions/workflows/ci.yml/badge.svg)](https://github.com/OniVe/onec-form-tool/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/OniVe/onec-form-tool)](https://github.com/OniVe/onec-form-tool/releases)
+[![npm](https://img.shields.io/npm/v/onec-form-tool)](https://www.npmjs.com/package/onec-form-tool)
 
 `onec-form-tool` — автономный CLI на Rust для сборки внешних обработок (`.epf`)
 и внешних отчётов (`.erf`) 1С:Предприятие 8 из исходников Designer XML — без
