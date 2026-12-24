@@ -135,6 +135,23 @@ gh attestation verify onec-form-tool-<версия>-win-x64.exe -R OniVe/onec-fo
 На macOS скачанный через браузер бинарник может ловить карантин Gatekeeper —
 снимите его (`xattr -d com.apple.quarantine <файл>`).
 
+### npm / npx
+
+Пакет `onec-form-tool` в npm — обёртка, которая скачивает готовый бинарник
+под вашу платформу из GitHub Releases, сверяет sha256 и запускает его:
+
+```sh
+npx -y onec-form-tool                     # stdio MCP-сервер (запускает `mcp`)
+npx -y onec-form-tool --help              # справка
+npx -y onec-form-tool build src/epf/Имя.xml --target 8.3.23
+```
+
+Без аргументов обёртка запускает `mcp`, поэтому `npx -y onec-form-tool` сразу
+поднимает stdio MCP-сервер. Подробности, пример конфигурации MCP-клиента и
+переменные обёртки — в [npm/README.md](npm/README.md). Пакет публикуется
+workflow `.github/workflows/npm-publish.yml` по тегу `v*` (после публикации
+GitHub Release) в npm и MCP Registry (`io.github.OniVe/onec-form-tool`).
+
 ## Использование
 
 Ожидаемая раскладка исходников (краткое имя `Имя` означает `src/epf/Имя.xml`):
@@ -387,6 +404,9 @@ tool result с `isError: true` (сервер продолжает работат
 Для Unix укажите путь к `target/release/onec-form-tool` (или установленному
 бинарнику).
 
+Через npm-обёртку: `"command": "npx", "args": ["-y", "onec-form-tool"]`
+(без аргументов обёртка сама добавляет `mcp`) — см. [npm/README.md](npm/README.md).
+
 Инструменты:
 
 - `build` — собрать `.epf`/`.erf` из исходника Designer XML; аргументы
@@ -460,7 +480,8 @@ runtime ждёт её завершения (до сетевого таймаут
 
 ## Разработка
 
-Тесты: `cargo test` (и `cargo test --offline`); проверки перед PR —
+Тесты: `cargo test` (и `cargo test --offline`), для npm-обёртки — `cd npm && node --test`;
+проверки перед PR —
 `cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
 `cargo test --locked`. CI (`.github/workflows/ci.yml`) выполняет их на Windows и
 Linux, проверяет LF-переводы строк по `.gitattributes` и на Linux пересобирает

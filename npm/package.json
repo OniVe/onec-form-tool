@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json.schemastore.org/package.json",
+  "name": "onec-form-tool",
+  "version": "0.1.0",
+  "mcpName": "io.github.OniVe/onec-form-tool",
+  "description": "MCP server and CLI for building 1C:Enterprise external data processors (.epf) and reports (.erf) from Designer XML. Installs the native onec-form-tool binary (Windows x64/arm64, Linux x64 gnu/musl, Linux arm64, macOS arm64/x64) and runs it; without arguments it starts the stdio MCP server.",
+  "license": "MIT OR Apache-2.0",
+  "author": "OniVe",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OniVe/onec-form-tool.git"
+  },
+  "homepage": "https://github.com/OniVe/onec-form-tool#readme",
+  "bugs": {
+    "url": "https://github.com/OniVe/onec-form-tool/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "1c",
+    "onec",
+    "epf",
+    "erf",
+    "v8fb"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "onec-form-tool": "bin/onec-form-tool.js"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "scripts",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/install.js",
+    "test": "node --test"
+  }
+}

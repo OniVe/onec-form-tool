@@ -1,0 +1,22 @@
+"use strict";
+
+const { ensureBinary } = require("../lib/binary.js");
+
+if (process.env.ONEC_FORM_TOOL_SKIP_DOWNLOAD || process.env.ONEC_FORM_TOOL_BINARY) {
+  console.error(
+    "onec-form-tool: скачивание бинарника пропущено (ONEC_FORM_TOOL_SKIP_DOWNLOAD / ONEC_FORM_TOOL_BINARY)",
+  );
+  process.exit(0);
+}
+
+ensureBinary({ log: (line) => console.error(`onec-form-tool: ${line}`) })
+  .then((location) => {
+    console.error(`onec-form-tool: бинарник готов: ${location}`);
+  })
+  .catch((error) => {
+    // Установку не валим: launcher повторит попытку при первом запуске.
+    console.error(`onec-form-tool: не удалось скачать бинарник при установке (${error.message}).`);
+    console.error(
+      "onec-form-tool: повторю при первом запуске; зеркало — ONEC_FORM_TOOL_DOWNLOAD_BASE, свой бинарник — ONEC_FORM_TOOL_BINARY.",
+    );
+  });

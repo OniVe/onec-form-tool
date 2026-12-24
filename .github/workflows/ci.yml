@@ -154,6 +154,24 @@ jobs:
           fi
           git diff --exit-code
 
+  npm:
+    name: npm wrapper (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # actions/checkout@v7.0.1 (запиннено по SHA)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # actions/setup-node@v7.1.0 (запиннено по SHA; npm >= 11.5.1 — требование OIDC)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Test npm wrapper
+        working-directory: npm
+        run: node --test
+
   # Заявленный MSRV (Cargo.toml rust-version) обязан собираться: lock-граф требует
   # rustc не ниже 1.89 (uuid 1.29, rmcp 3.14, sha2 0.11 и др.).
   msrv:
@@ -323,6 +341,15 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
             echo "tag ${GITHUB_REF_NAME} does not match v${version}"; exit 1
+          fi
+          npm_version=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' npm/package.json | head -1)
+          if [ "${npm_version}" != "${version}" ]; then
+            echo "npm/package.json version ${npm_version} does not match Cargo version ${version}"; exit 1
+          fi
+          server_versions=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' server.json)
+          expected_server_versions=$(printf '%s\n%s' "${version}" "${version}")
+          if [ "${server_versions}" != "${expected_server_versions}" ]; then
+            echo "server.json versions (${server_versions}) do not match Cargo version ${version}"; exit 1
           fi
           if [ ! -s .github/release-body.md ]; then
             echo ".github/release-body.md is missing or empty"; exit 1

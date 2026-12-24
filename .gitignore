@@ -1,6 +1,8 @@
 /target
 /build
 .local/
+/npm/vendor/
+/npm/node_modules/
 docs/planning/
 *.res
 *.msi

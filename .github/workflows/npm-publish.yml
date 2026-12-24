@@ -1,0 +1,207 @@
+name: npm
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC trusted publishing (provenance генерируется автоматически)
+    steps:
+      # actions/checkout@v7.0.1 (запиннено по SHA)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # Релиз (npm + MCP Registry) запускается только с тега: dispatch на ветке — красный,
+      # а не «тихий зелёный», чтобы ручной ретрай всегда делался на refs/tags/vX.
+      - name: Require a tag ref
+        shell: bash
+        run: |
+          case "${GITHUB_REF}" in
+            refs/tags/v*) ;;
+            *) echo "this workflow publishes only tag refs (npm and MCP Registry); got ${GITHUB_REF}"; exit 1 ;;
+          esac
+      # actions/setup-node@v7.1.0 (запиннено по SHA)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Require npm >= 11.5.1 for trusted publishing
+        run: |
+          version="$(npm --version)"
+          echo "npm ${version}"
+          node -e 'const [major, minor] = process.argv[1].split(".").map(Number); process.exit(major > 11 || (major === 11 && minor >= 5) ? 0 : 1)' "${version}"
+      - name: Check version matches the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: npm
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "npm/package.json version ${version} does not match tag ${GITHUB_REF_NAME}"; exit 1
+          fi
+          mcp_name=$(node -p "require('./package.json').mcpName")
+          if [ "${mcp_name}" != "io.github.OniVe/onec-form-tool" ]; then
+            echo "npm/package.json mcpName ${mcp_name} does not match io.github.OniVe/onec-form-tool"; exit 1
+          fi
+      - name: Test wrapper
+        working-directory: npm
+        run: node --test
+      - name: Check registry
+        id: registry
+        if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: npm
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "onec-form-tool@${version}" version >/dev/null 2>&1; then
+            echo "already=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "already=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Wait for release assets
+        if: startsWith(github.ref, 'refs/tags/v') && steps.registry.outputs.already == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          # Список ассетов — из единого источника платформ (.github/platforms.json) и bundles.json.
+          files_raw=$(python3 "${GITHUB_WORKSPACE}/.github/scripts/platforms.py" names "${version}")
+          if [ -z "${files_raw}" ]; then
+            echo "failed to load the expected asset list"; exit 1
+          fi
+          mapfile -t files <<<"${files_raw}"
+          for attempt in $(seq 1 360); do
+            draft=$(gh release view "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --json isDraft --jq '.isDraft' 2>/dev/null || echo true)
+            assets=$(gh release view "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' 2>/dev/null || true)
+            ready=true
+            for name in "${files[@]}"; do
+              if ! grep -qxF "${name}" <<<"${assets}"; then
+                ready=false
+              fi
+            done
+            if [ "${ready}" = true ] && [ "${draft}" = "false" ]; then
+              echo "release is published with the complete asset set"; exit 0
+            fi
+            echo "waiting for the complete release (attempt ${attempt}/360)"
+            sleep 10
+          done
+          echo "release assets did not appear in time"; exit 1
+      - name: Publish (OIDC trusted publishing)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.registry.outputs.already == 'false'
+        working-directory: npm
+        run: npm publish
+      # --- MCP Registry (registry.modelcontextprotocol.io), только на теге ---
+      - name: Wait for npm metadata (mcpName)
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          want="io.github.OniVe/onec-form-tool"
+          for attempt in $(seq 1 90); do
+            code=$(curl -s -o npm-version.json -w '%{http_code}' "https://registry.npmjs.org/onec-form-tool/${version}" || true)
+            case "${code}" in
+              200)
+                mcp=$(python3 -c 'import json; print(json.load(open("npm-version.json")).get("mcpName", ""))')
+                if [ "${mcp}" = "${want}" ]; then
+                  echo "npm ${version} exposes mcpName=${mcp}"; exit 0
+                fi
+                echo "npm ${version} is visible, mcpName='${mcp}' (want '${want}')" ;;
+              404) ;; # версии ещё нет — ждём
+              *) echo "unexpected HTTP ${code} from the npm registry"; exit 1 ;;
+            esac
+            echo "waiting for npm ${version} with mcpName (attempt ${attempt}/90)"
+            sleep 10
+          done
+          echo "npm ${version} did not expose mcpName in time"; exit 1
+      - name: Verify server.json matches the tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          file_version=$(python3 -c 'import json; print(json.load(open("server.json"))["version"])')
+          pkg_version=$(python3 -c 'import json; print(json.load(open("server.json"))["packages"][0]["version"])')
+          if [ "${file_version}" != "${version}" ] || [ "${pkg_version}" != "${version}" ]; then
+            echo "server.json versions (${file_version}, ${pkg_version}) do not match ${version}; bump server.json"; exit 1
+          fi
+          echo "server.json versions match ${version}"
+      - name: Publish to the MCP Registry (OIDC)
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          name="io.github.OniVe/onec-form-tool"
+          api="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OniVe%2Fonec-form-tool/versions"
+          # mcp-publisher пинится по версии; sha256 получен из cosign-проверенного релиза v1.8.1
+          # (cosign verify-blob, identity release.yml@refs/tags/v1.8.1) — обновлять вместе с пином.
+          publisher_version="v1.8.1"
+          publisher_sha256="a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc"
+
+          registry_state() {
+            # Печатает "has"/"absent"; любой сбой разбора ответа — ненулевой код (fail-closed).
+            python3 -c 'import json,sys; d=json.load(open("registry-versions.json")); s=d.get("servers"); assert isinstance(s, list) and all(isinstance(e, dict) for e in s); print("has" if sys.argv[1] in [e.get("server", {}).get("version") for e in s] else "absent")' "$1"
+          }
+
+          # Пре-чек: 404 = сервер ещё не публиковался (продолжаем); 200 = "has" → skip,
+          # "absent" → публикуем; непарсимый ответ/иной HTTP — fail-closed.
+          code=$(curl -s -o registry-versions.json -w '%{http_code}' "${api}" || true)
+          if [ "${code}" = "200" ]; then
+            if state=$(registry_state "${version}"); then
+              case "${state}" in
+                has) echo "MCP Registry already has ${name}@${version}; nothing to publish"; exit 0 ;;
+                absent) : ;; # версии нет — публикуем
+                *) echo "unexpected registry state '${state}'"; exit 1 ;;
+              esac
+            else
+              echo "cannot parse the MCP Registry response"; exit 1
+            fi
+          elif [ "${code}" != "404" ]; then
+            echo "unexpected HTTP ${code} from the MCP Registry"; exit 1
+          fi
+
+          curl -sfL -o mcp-publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/download/${publisher_version}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${publisher_sha256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
+
+          ./mcp-publisher login github-oidc
+          if ! ./mcp-publisher publish >publish.log 2>&1; then
+            cat publish.log
+            if grep -q "already exists" publish.log; then
+              code=$(curl -s -o registry-versions.json -w '%{http_code}' "${api}" || true)
+              if [ "${code}" = "200" ]; then
+                if state=$(registry_state "${version}") && [ "${state}" = "has" ]; then
+                  echo "duplicate version confirmed in the registry; treating as success"; exit 0
+                fi
+              fi
+            fi
+            exit 1
+          fi
+          cat publish.log
+      - name: Verify the registry entry
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          api="https://registry.modelcontextprotocol.io/v0.1/servers/io.github.OniVe%2Fonec-form-tool/versions"
+          registry_state() {
+            # Печатает "has"/"absent"; любой сбой разбора ответа — ненулевой код (fail-closed).
+            python3 -c 'import json,sys; d=json.load(open("registry-versions.json")); s=d.get("servers"); assert isinstance(s, list) and all(isinstance(e, dict) for e in s); print("has" if sys.argv[1] in [e.get("server", {}).get("version") for e in s] else "absent")' "$1"
+          }
+          for attempt in $(seq 1 6); do
+            code=$(curl -s -o registry-versions.json -w '%{http_code}' "${api}" || true)
+            if [ "${code}" = "200" ] && state=$(registry_state "${version}") && [ "${state}" = "has" ]; then
+              echo "MCP Registry entry confirmed: io.github.OniVe/onec-form-tool@${version}"; exit 0
+            fi
+            echo "waiting for the registry entry (attempt ${attempt}/6)"
+            sleep 10
+          done
+          echo "MCP Registry entry did not appear in time"; exit 1

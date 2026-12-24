@@ -320,17 +320,34 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
    `sha256` и `size` для `platform-range-8.3.20-8.3.27.v8fb` и
    `platform-8.5.4.v8fb` (записи не пересекаются по `platform_range`).
 
-3. К GitHub Release с тегом workflow прикладывает `bundles.json`,
+3. При бампе версии обновить её согласованно: `Cargo.toml`, `npm/package.json`,
+   `server.json` (верхнеуровневый `version` и `packages[0].version`) и
+   `.github/release-body.md` (`[X.Y.Z]`). Job `release` в `ci.yml` проверяет
+   совпадение версий `npm/package.json` и `server.json` с `Cargo.toml`/тегом,
+   а `npm-publish.yml` — совпадение `npm/package.json` с тегом.
+
+4. К GitHub Release с тегом workflow прикладывает `bundles.json`,
    `platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.4.v8fb` и их `.sha256`
    автоматически. При `--bundle-url` по умолчанию
    `https://github.com/OniVe/onec-form-tool/releases/latest/download`
    манифест запрашивается как `<base>/bundles.json`, бандл — как
    `<base>/<file>` (HTTP-клиент `ureq` с rustls, редиректы поддерживаются).
 
-4. Локальная проверка без релиза: скопировать `bundles.json` и оба `.v8fb` в
+5. Локальная проверка без релиза: скопировать `bundles.json` и оба `.v8fb` в
    один каталог и запустить сборку с `--bundle-url ./<каталог>` или
    `file:///...`. Combined-бандл `platform-range-8.3.20-8.5.v8fb` (`--range-85`)
    остаётся тестовой фикстурой и в релизный манифест не входит.
+
+6. Публикация npm-пакета `onec-form-tool` и записи MCP Registry
+   (`io.github.OniVe/onec-form-tool`) выполняется workflow
+   `.github/workflows/npm-publish.yml` по тегу `v*` (или вручную
+   `workflow_dispatch` на теге `refs/tags/v*`): тесты обёртки, ожидание
+   полного набора ассетов GitHub Release, `npm publish` через OIDC trusted
+   publishing и публикация в MCP Registry через `mcp-publisher login github-oidc`.
+   Для `npm publish` нужна настройка trusted publisher на npm для пакета
+   `onec-form-tool` (репозиторий `OniVe/onec-form-tool`, workflow
+   `npm-publish.yml`). Локально `npm publish` не запускается; перед тегом
+   проверяются `cd npm && node --test` и `npm pack --dry-run` в `npm/`.
 
 ## CI и публикация
 
@@ -351,10 +368,14 @@ Job `msrv` (ubuntu-latest) ставит Rust 1.89.0 и проверяет зая
 `Cargo.toml` MSRV командой `cargo check --locked --all-targets`; job входит в
 `needs` job `release`, поэтому релиз не публикуется при нарушении MSRV.
 
+Job `npm` (windows-latest и ubuntu-latest, Node 24) запускает `node --test` в
+каталоге `npm` — тесты обёртки без сети (локальный HTTP-сервер и fake-бинарник).
+
 Список платформ — единый источник `.github/platforms.json` (7 платформ); из него
 `job platforms` строит матрицу сборки. `build-matrix` собирает все платформы на
 push в `main`/`master` и `workflow_dispatch` (не на PR и не на теге). По тегу
 `vX.Y.Z` job `release` проверяет, что `version` в `Cargo.toml` совпадает с тегом,
+версии `npm/package.json` и `server.json` совпадают с версией `Cargo.toml`,
 а `.github/release-body.md` не пуст и содержит `[X.Y.Z]`, собирает архивы
 (`.zip` для Windows, `.tar.gz` для Unix) + сырые бинарники + `.sha256` и отдаёт
 их workflow-артефактами. Job `publish-release` скачивает полный набор, добавляет
@@ -379,4 +400,6 @@ python3 .github/scripts/platforms.py names 0.1.0
 python3 .github/scripts/test_platforms.py
 bash .github/scripts/test_release_state.sh
 bash -n .github/scripts/release-state.sh
+(cd npm && node --test)
+(cd npm && npm pack --dry-run)
 ```
