@@ -2,10 +2,17 @@
 "use strict";
 
 const { spawn } = require("node:child_process");
+const os = require("node:os");
 const { ensureBinary } = require("../lib/binary.js");
 
-/** POSIX-номера сигналов для конвенции 128+N (на Windows Node не передаёт signal). */
-const SIGNAL_CODES = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGTERM: 15 };
+/** Номер сигнала из os.constants.signals (128+N на всех POSIX-сигналах). */
+function signalNumber(signal) {
+  const signals = os.constants && os.constants.signals;
+  if (signal && signals && typeof signals[signal] === "number") {
+    return signals[signal];
+  }
+  return undefined;
+}
 
 /**
  * Аргументы бинарника: без аргументов запускается stdio MCP-сервер (`mcp`),
@@ -31,8 +38,12 @@ async function main() {
     windowsHide: true,
   });
 
+  let forwarded = null;
   const forward = (signal) => {
-    if (!child.killed) {
+    // child.killed после первого kill остаётся true, поэтому ориентируемся на
+    // фактическое состояние процесса и пересылаем сигнал повторно.
+    if (child.exitCode === null && child.signalCode === null) {
+      forwarded = signal;
       child.kill(signal);
     }
   };
@@ -44,8 +55,18 @@ async function main() {
     process.exitCode = 1;
   });
   child.on("exit", (code, signal) => {
-    if (code === null && signal && Object.hasOwn(SIGNAL_CODES, signal)) {
-      process.exit(128 + SIGNAL_CODES[signal]);
+    if (code === null && signal) {
+      const number = signalNumber(signal);
+      process.exit(number === undefined ? 1 : 128 + number);
+    }
+    // Windows best-effort: TerminateProcess по пересланному сигналу не отдаёт
+    // signal в exit, а код 1 неотличим от обычной ошибки; мапим его в 128+N,
+    // только если сигнал был переслан. Без пересланного сигнала — passthrough.
+    if (process.platform === "win32" && forwarded !== null && code === 1) {
+      const number = signalNumber(forwarded);
+      if (number !== undefined) {
+        process.exit(128 + number);
+      }
     }
     process.exit(code === null ? 1 : code);
   });
@@ -55,4 +76,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { buildArgs };
+module.exports = { buildArgs, signalNumber };

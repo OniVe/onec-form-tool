@@ -34,6 +34,10 @@ function startServer(routes) {
       response.end("not found");
       return;
     }
+    if (typeof handler === "function") {
+      handler(request, response);
+      return;
+    }
     const { body, status = 200 } = handler;
     response.writeHead(status, { "content-type": "application/octet-stream" });
     response.end(body);
@@ -86,7 +90,7 @@ test("resolves supported platforms and asset names", () => {
     `onec-form-tool-${version}-win-x64.exe`,
   );
   assert.equal(binary.resolveTarget({ platform: "win32", arch: "x64" }).binary, "onec-form-tool.exe");
-  assert.equal(binary.resolveTarget({ platform: "win32", arch: "x64" }).key, "win32-x64");
+  assert.equal(binary.resolveTarget({ platform: "win32", arch: "x64" }).key, "win-x64");
   assert.equal(
     binary.resolveTarget({ platform: "win32", arch: "arm64" }).asset(version),
     `onec-form-tool-${version}-win-arm64.exe`,
@@ -95,7 +99,7 @@ test("resolves supported platforms and asset names", () => {
     binary.resolveTarget({ platform: "win32", arch: "arm64" }).binary,
     "onec-form-tool.exe",
   );
-  assert.equal(binary.resolveTarget({ platform: "win32", arch: "arm64" }).key, "win32-arm64");
+  assert.equal(binary.resolveTarget({ platform: "win32", arch: "arm64" }).key, "win-arm64");
   assert.equal(
     binary.resolveTarget({ platform: "linux", arch: "x64", libc: "gnu" }).asset(version),
     `onec-form-tool-${version}-linux-x64`,
@@ -314,4 +318,268 @@ test("reports unsupported platforms", async () => {
   assert.match(error.message, /не поддерживается/);
   assert.match(error.message, /Windows x64\/arm64/);
   assert.match(error.message, /ONEC_FORM_TOOL_BINARY/);
+});
+
+test("matches .github/platforms.json platform keys and release asset names", async () => {
+  const platformsFile = path.resolve(here, "..", "..", ".github", "platforms.json");
+  const platforms = JSON.parse(await fsp.readFile(platformsFile, "utf8"));
+  assert.equal(platforms.length, 7, "ожидается 7 платформ в .github/platforms.json");
+  const inputs = {
+    "win-x64": { platform: "win32", arch: "x64" },
+    "win-arm64": { platform: "win32", arch: "arm64" },
+    "linux-x64": { platform: "linux", arch: "x64", libc: "gnu" },
+    "linux-musl-x64": { platform: "linux", arch: "x64", libc: "musl" },
+    "linux-arm64": { platform: "linux", arch: "arm64" },
+    "osx-arm64": { platform: "darwin", arch: "arm64" },
+    "osx-x64": { platform: "darwin", arch: "x64" },
+  };
+  const seen = new Set();
+  for (const entry of platforms) {
+    const input = inputs[entry.key];
+    assert.ok(input, `нет resolveTarget-входа для платформы ${entry.key}`);
+    const target = binary.resolveTarget(input);
+    assert.ok(target, `resolveTarget вернул null для ${entry.key}`);
+    assert.equal(target.key, entry.key);
+    const raw = entry.raw || "";
+    assert.equal(target.asset(version), `onec-form-tool-${version}-${entry.key}${raw}`);
+    assert.equal(target.binary.endsWith(".exe"), raw === ".exe");
+    seen.add(entry.key);
+  }
+  assert.deepEqual([...seen].sort(), Object.keys(inputs).sort());
+});
+
+test("writableDestination prefers vendor and falls back to cache", async () => {
+  const temp = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-dest-"));
+  try {
+    const vendor = path.join(temp, "pkg", "vendor", "key", "bin");
+    const cache = path.join(temp, "home", ".onec-form-tool", version, "key", "bin");
+    assert.equal(await binary.writableDestination(vendor, cache), vendor);
+    assert.ok((await fsp.stat(path.dirname(vendor))).isDirectory());
+
+    const blocker = path.join(temp, "blocked");
+    await fsp.writeFile(blocker, "not a directory");
+    const blockedVendor = path.join(blocker, "vendor", "key", "bin");
+    const fallbackCache = path.join(temp, "home2", ".onec-form-tool", version, "key", "bin");
+    assert.equal(await binary.writableDestination(blockedVendor, fallbackCache), fallbackCache);
+    assert.ok((await fsp.stat(path.dirname(fallbackCache))).isDirectory());
+  } finally {
+    await fsp.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("falls back to the user cache when the vendor path is unavailable", async () => {
+  const target = binary.resolveTarget();
+  assert.ok(target, "тестовое окружение должно быть одной из поддерживаемых платформ");
+  const assetName = target.asset(version);
+  const payload = crypto.randomBytes(512);
+  const checksum = crypto.createHash("sha256").update(payload).digest("hex");
+  const server = await startServer({
+    [`/${assetName}`]: { body: payload },
+    [`/${assetName}.sha256`]: { body: `${checksum}  ${assetName}\n` },
+  });
+  process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE = server.url;
+  try {
+    // vendor как файл: каталог vendor/<key>/ создать нельзя → должен выбраться кэш.
+    await fsp.writeFile(vendorDir, "not a directory");
+    const location = await binary.ensureBinary();
+    const expected = path.join(fakeHome, ".onec-form-tool", version, target.key, target.binary);
+    assert.equal(location, expected);
+    assert.deepEqual(await fsp.readFile(location), payload);
+    assert.equal(binary.parseChecksum(await fsp.readFile(`${location}.sha256`, "utf8")), checksum);
+  } finally {
+    delete process.env.ONEC_FORM_TOOL_DOWNLOAD_BASE;
+    await server.close();
+    await fsp.rm(vendorDir, { recursive: true, force: true });
+  }
+});
+
+test("treats HTTP 429 as retryable and keeps other 4xx non-retryable", async () => {
+  const server = await startServer({
+    "/retry": (request, response) => {
+      if (requestsFor(server) === 1) {
+        response.writeHead(429, { "content-type": "text/plain" });
+        response.end("slow down");
+      } else {
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end("ok");
+      }
+    },
+  });
+  function requestsFor(srv) {
+    return srv.requests();
+  }
+  try {
+    const payload = await binary.fetchChecked(`${server.url}/retry`, 5000);
+    assert.equal(payload.toString(), "ok");
+    assert.equal(server.requests(), 2, "429 должен повторяться до успеха");
+    await assert.rejects(binary.fetchChecked(`${server.url}/missing`, 5000), /HTTP 404/);
+    assert.equal(server.requests(), 3, "404 не должен повторяться");
+  } finally {
+    await server.close();
+  }
+});
+
+test("fails closed when the download exceeds the size limit", async () => {
+  assert.equal(binary.MAX_DOWNLOAD_BYTES, 256 * 1024 * 1024);
+  const body = Buffer.alloc(64, 7);
+  const server = await startServer({
+    "/declared": (request, response) => {
+      response.writeHead(200, { "content-length": body.length });
+      response.end(body);
+    },
+    "/chunked": (request, response) => {
+      response.writeHead(200, { "transfer-encoding": "chunked" });
+      response.write(body.subarray(0, 32));
+      response.end(body.subarray(32));
+    },
+  });
+  try {
+    await assert.rejects(
+      binary.fetchChecked(`${server.url}/declared`, 5000, { maxBytes: 16 }),
+      /слишком большой/,
+    );
+    await assert.rejects(
+      binary.fetchChecked(`${server.url}/chunked`, 5000, { maxBytes: 16 }),
+      /слишком большой/,
+    );
+    assert.equal(server.requests(), 2, "превышение лимита не должно повторяться");
+  } finally {
+    await server.close();
+  }
+});
+
+test("warns about insecure non-local http mirrors", () => {
+  assert.match(
+    binary.insecureMirrorWarning("http://mirror.example.com/base"),
+    /незащищённому каналу/,
+  );
+  assert.equal(binary.insecureMirrorWarning("https://mirror.example.com/base"), null);
+  assert.equal(binary.insecureMirrorWarning("http://127.0.0.1:8080/mirror"), null);
+  assert.equal(binary.insecureMirrorWarning("http://localhost:8080"), null);
+  assert.equal(binary.insecureMirrorWarning("http://[::1]:8080"), null);
+});
+
+test("Windows rename conflict returns the valid destination", async () => {
+  const temp = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-place-"));
+  try {
+    const destination = path.join(temp, "vendor", "key", "onec-form-tool.exe");
+    const payload = Buffer.from("valid binary payload");
+    const checksum = crypto.createHash("sha256").update(payload).digest("hex");
+    await fsp.mkdir(path.dirname(destination), { recursive: true });
+    await fsp.writeFile(destination, payload);
+    await fsp.writeFile(`${destination}.sha256`, "stale sidecar\n");
+
+    const conflict = async (from, to) => {
+      if (to === destination) {
+        const error = new Error("busy");
+        error.code = "EPERM";
+        throw error;
+      }
+      await fsp.rename(from, to);
+    };
+    const result = await binary.placeBinary({
+      destination,
+      payload,
+      checksum,
+      platform: "win32",
+      rename: conflict,
+    });
+    assert.equal(result, destination);
+    assert.deepEqual(await fsp.readFile(destination), payload);
+    assert.equal(binary.parseChecksum(await fsp.readFile(`${destination}.sha256`, "utf8")), checksum);
+    assert.deepEqual(
+      (await fsp.readdir(path.dirname(destination))).sort(),
+      ["onec-form-tool.exe", "onec-form-tool.exe.sha256"].sort(),
+      "временный файл должен быть удалён",
+    );
+  } finally {
+    await fsp.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("Windows rename conflict picks a unique sibling when destination differs", async () => {
+  const temp = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-place-"));
+  try {
+    const directory = path.join(temp, "vendor", "key");
+    const destination = path.join(directory, "onec-form-tool.exe");
+    const payload = Buffer.from("fresh binary payload");
+    const checksum = crypto.createHash("sha256").update(payload).digest("hex");
+    await fsp.mkdir(directory, { recursive: true });
+    await fsp.writeFile(destination, "other bytes");
+
+    const conflict = async (from, to) => {
+      if (to === destination) {
+        const error = new Error("busy");
+        error.code = "EBUSY";
+        throw error;
+      }
+      await fsp.rename(from, to);
+    };
+    const result = await binary.placeBinary({
+      destination,
+      payload,
+      checksum,
+      platform: "win32",
+      rename: conflict,
+    });
+    assert.notEqual(result, destination);
+    assert.equal(path.dirname(result), directory);
+    assert.match(path.basename(result), /^onec-form-tool\.\d+\.[0-9a-f]{8}\.exe$/);
+    assert.deepEqual(await fsp.readFile(result), payload);
+    assert.equal(binary.parseChecksum(await fsp.readFile(`${result}.sha256`, "utf8")), checksum);
+    assert.equal(await fsp.readFile(destination, "utf8"), "other bytes");
+    assert.deepEqual(
+      (await fsp.readdir(directory)).sort(),
+      [
+        "onec-form-tool.exe",
+        path.basename(result),
+        `${path.basename(result)}.sha256`,
+      ].sort(),
+    );
+  } finally {
+    await fsp.rm(temp, { recursive: true, force: true });
+  }
+});
+
+test("placeBinary rejects conflicts outside Windows and non-conflict errors", async () => {
+  const temp = await fsp.mkdtemp(path.join(os.tmpdir(), "onec-form-tool-place-"));
+  try {
+    const directory = path.join(temp, "vendor", "key");
+    const destination = path.join(directory, "onec-form-tool");
+    const payload = Buffer.from("normal payload");
+    const checksum = crypto.createHash("sha256").update(payload).digest("hex");
+
+    assert.equal(await binary.placeBinary({ destination, payload, checksum }), destination);
+    assert.deepEqual(await fsp.readFile(destination), payload);
+    assert.equal(binary.parseChecksum(await fsp.readFile(`${destination}.sha256`, "utf8")), checksum);
+    if (process.platform !== "win32") {
+      assert.notEqual((await fsp.stat(destination)).mode & 0o111, 0);
+    }
+
+    await fsp.writeFile(destination, "old");
+    const conflict = async () => {
+      const error = new Error("busy");
+      error.code = "EPERM";
+      throw error;
+    };
+    await assert.rejects(
+      binary.placeBinary({ destination, payload, checksum, platform: "linux", rename: conflict }),
+      /busy/,
+    );
+    assert.equal(await fsp.readFile(destination, "utf8"), "old");
+
+    const broken = async () => {
+      const error = new Error("cross-device");
+      error.code = "EXDEV";
+      throw error;
+    };
+    await assert.rejects(
+      binary.placeBinary({ destination, payload, checksum, platform: "win32", rename: broken }),
+      /cross-device/,
+    );
+    const leftovers = (await fsp.readdir(directory)).filter((name) => name.includes(".tmp-"));
+    assert.deepEqual(leftovers, []);
+  } finally {
+    await fsp.rm(temp, { recursive: true, force: true });
+  }
 });

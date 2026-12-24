@@ -164,13 +164,16 @@ jobs:
     steps:
       # actions/checkout@v7.0.1 (запиннено по SHA)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      # actions/setup-node@v7.1.0 (запиннено по SHA; npm >= 11.5.1 — требование OIDC)
+      # actions/setup-node@v7.2.0 (запиннено по SHA; npm >= 11.5.1 — требование OIDC)
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
       - name: Test npm wrapper
         working-directory: npm
         run: node --test
+      - name: Validate server.json
+        working-directory: npm
+        run: node scripts/validate-server.js
 
   # Заявленный MSRV (Cargo.toml rust-version) обязан собираться: lock-граф требует
   # rustc не ниже 1.89 (uuid 1.29, rmcp 3.14, sha2 0.11 и др.).

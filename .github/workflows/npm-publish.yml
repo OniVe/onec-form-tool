@@ -30,7 +30,7 @@ jobs:
             refs/tags/v*) ;;
             *) echo "this workflow publishes only tag refs (npm and MCP Registry); got ${GITHUB_REF}"; exit 1 ;;
           esac
-      # actions/setup-node@v7.1.0 (запиннено по SHA)
+      # actions/setup-node@v7.2.0 (запиннено по SHA)
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -54,6 +54,34 @@ jobs:
       - name: Test wrapper
         working-directory: npm
         run: node --test
+      - name: Validate server.json
+        working-directory: npm
+        run: node scripts/validate-server.js
+      - name: Verify server.json identity and versions match the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          want_name="io.github.OniVe/onec-form-tool"
+          want_identifier="onec-form-tool"
+          server_name=$(node -p "require('./server.json').name")
+          server_version=$(node -p "require('./server.json').version")
+          server_pkg_version=$(node -p "require('./server.json').packages[0].version")
+          server_identifier=$(node -p "require('./server.json').packages[0].identifier")
+          npm_name=$(node -p "require('./npm/package.json').name")
+          npm_version=$(node -p "require('./npm/package.json').version")
+          npm_mcp_name=$(node -p "require('./npm/package.json').mcpName")
+          if [ "${server_name}" != "${want_name}" ] || [ "${npm_mcp_name}" != "${want_name}" ]; then
+            echo "identity mismatch: server.json name '${server_name}', npm mcpName '${npm_mcp_name}' (want '${want_name}')"; exit 1
+          fi
+          if [ "${server_identifier}" != "${want_identifier}" ] || [ "${npm_name}" != "${want_identifier}" ]; then
+            echo "identity mismatch: server.json identifier '${server_identifier}', npm name '${npm_name}' (want '${want_identifier}')"; exit 1
+          fi
+          if [ "${server_version}" != "${version}" ] || [ "${server_pkg_version}" != "${version}" ] || [ "${npm_version}" != "${version}" ]; then
+            echo "versions mismatch: server.json (${server_version}, ${server_pkg_version}), npm ${npm_version}, tag ${version}"; exit 1
+          fi
+          echo "server.json identity ${server_name} / ${server_identifier} and versions ${version} match ${GITHUB_REF_NAME}"
       - name: Check registry
         id: registry
         if: startsWith(github.ref, 'refs/tags/v')
@@ -123,17 +151,6 @@ jobs:
             sleep 10
           done
           echo "npm ${version} did not expose mcpName in time"; exit 1
-      - name: Verify server.json matches the tag
-        shell: bash
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          file_version=$(python3 -c 'import json; print(json.load(open("server.json"))["version"])')
-          pkg_version=$(python3 -c 'import json; print(json.load(open("server.json"))["packages"][0]["version"])')
-          if [ "${file_version}" != "${version}" ] || [ "${pkg_version}" != "${version}" ]; then
-            echo "server.json versions (${file_version}, ${pkg_version}) do not match ${version}; bump server.json"; exit 1
-          fi
-          echo "server.json versions match ${version}"
       - name: Publish to the MCP Registry (OIDC)
         shell: bash
         run: |

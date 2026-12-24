@@ -122,6 +122,8 @@ test(
       ["SIGTERM", 143],
       ["SIGHUP", 129],
       ["SIGQUIT", 131],
+      ["SIGABRT", 134],
+      ["SIGKILL", 137],
     ]) {
       const child = spawn(
         process.execPath,
@@ -133,6 +135,61 @@ test(
       );
       const code = await new Promise((resolve) => child.on("exit", (code) => resolve(code)));
       assert.equal(code, expected, `${signal} должен давать ${expected}, получено ${code}`);
+    }
+  },
+);
+
+test(
+  "forwards repeated signals while the child is still alive",
+  {
+    skip: process.platform === "win32" ? "POSIX only (Node не передаёт signal на Windows)" : false,
+    timeout: 15000,
+  },
+  async () => {
+    // Ребёнок ловит первый SIGTERM, ждёт второй и выходит с кодом 42:
+    // launcher обязан переслать оба сигнала (не глушить повтор по child.killed).
+    const script = [
+      '"use strict";',
+      "let count = 0;",
+      'process.on("SIGTERM", () => {',
+      "  count += 1;",
+      '  if (count === 1) { process.stdout.write("first\\n"); return; }',
+      "  process.exit(42);",
+      "});",
+      "setTimeout(() => process.exit(99), 8000);",
+      'process.stdout.write("ready\\n");',
+    ].join("\n");
+    const child = spawn(process.execPath, [launcher, "-e", script], {
+      env: { ...process.env, ONEC_FORM_TOOL_BINARY: process.execPath },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+    });
+    const waitFor = (marker) =>
+      new Promise((resolve, reject) => {
+        const started = Date.now();
+        const timer = setInterval(() => {
+          if (output.includes(marker)) {
+            clearInterval(timer);
+            resolve();
+          } else if (Date.now() - started > 5000) {
+            clearInterval(timer);
+            reject(new Error(`не дождались "${marker}" (вывод: ${JSON.stringify(output)})`));
+          }
+        }, 10);
+      });
+    const exit = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+    try {
+      await waitFor("ready");
+      child.kill("SIGTERM");
+      await waitFor("first");
+      child.kill("SIGTERM");
+      assert.equal(await exit, 42, "оба сигнала должны дойти до дочернего процесса");
+    } finally {
+      child.kill("SIGKILL");
     }
   },
 );

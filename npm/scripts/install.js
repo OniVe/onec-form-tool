@@ -2,9 +2,11 @@
 
 const { ensureBinary } = require("../lib/binary.js");
 
-if (process.env.ONEC_FORM_TOOL_SKIP_DOWNLOAD || process.env.ONEC_FORM_TOOL_BINARY) {
+// Пропуск только явный: ONEC_FORM_TOOL_SKIP_DOWNLOAD=1 (не любое непустое значение).
+const skipDownload = process.env.ONEC_FORM_TOOL_SKIP_DOWNLOAD === "1";
+if (skipDownload || process.env.ONEC_FORM_TOOL_BINARY) {
   console.error(
-    "onec-form-tool: скачивание бинарника пропущено (ONEC_FORM_TOOL_SKIP_DOWNLOAD / ONEC_FORM_TOOL_BINARY)",
+    "onec-form-tool: скачивание бинарника пропущено (ONEC_FORM_TOOL_SKIP_DOWNLOAD=1 / ONEC_FORM_TOOL_BINARY)",
   );
   process.exit(0);
 }
