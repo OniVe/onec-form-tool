@@ -6,7 +6,7 @@ fn print_usage() {
         "onec-form-tool — сборка внешних обработок (.epf) и отчётов (.erf) 1С из исходников Designer XML."
     );
     eprintln!(
-        "Использование: onec-form-tool build <src/epf/Имя.xml | Имя> [--target <версия>] [--bundle <platform.v8fb>] [--platform <версия>] [--format <4/49|4/50|4/59>] [--xml <2.13|2.14|2.15|2.16|2.20|2.22>] [--compat <версия>] [-o|--output <build/Имя.epf>] [--config <src/cf>] [--bundle-url <URL>] [--cache-dir <dir>] [--offline] [--refresh]"
+        "Использование: onec-form-tool build <src/epf/Имя.xml | Имя> [--target <версия>] [--bundle <platform.v8fb>] [--platform <версия>] [--format <4/49|4/50|4/59>] [--xml <2.13|2.14|2.15|2.16|2.20|2.21|2.22>] [--compat <версия>] [-o|--output <build/Имя.epf>] [--config <src/cf>] [--bundle-url <URL>] [--cache-dir <dir>] [--offline] [--refresh]"
     );
     eprintln!(
         "  onec-form-tool mcp [--help] — запустить MCP-сервер по stdio (JSON-RPC; stdout — только протокол, диагностика в stderr)."
@@ -16,7 +16,7 @@ fn print_usage() {
     );
     eprintln!("Режимы:");
     eprintln!(
-        "  --target <версия> — авто-режим: сам выбирает единственный подходящий .v8fb под целевую платформу по манифесту bundles.json (например 8.3.23 → platform-range-8.3.20-8.3.27.v8fb, 8.5.4 → platform-8.5.4.v8fb), проверяет sha256 в кэше и при необходимости скачивает бандл."
+        "  --target <версия> — авто-режим: сам выбирает единственный подходящий .v8fb под целевую платформу по манифесту bundles.json (например 8.3.23 → platform-range-8.3.20-8.3.27.v8fb, 8.5.1 → platform-8.5.1.v8fb, 8.5.4 → platform-8.5.4.v8fb), проверяет sha256 в кэше и при необходимости скачивает бандл."
     );
     eprintln!(
         "    С --target допустимы --format/--xml/--compat (уточняют профиль в выбранном бандле), -o/--config и флаги авто-режима."
@@ -49,7 +49,7 @@ fn print_usage() {
         "Без --target/--bundle/ONEC_FORM_BUNDLE/EPF_TOOL_BUNDLE сборка невозможна: встроенных данных платформы нет."
     );
     eprintln!(
-        "Уточнение профиля (в обоих режимах): --format <4/49|4/50|4/59> --xml <2.13|2.14|2.15|2.16|2.20|2.22> --compat <версия>."
+        "Уточнение профиля (в обоих режимах): --format <4/49|4/50|4/59> --xml <2.13|2.14|2.15|2.16|2.20|2.21|2.22> --compat <версия>."
     );
     eprintln!(
         "По умолчанию результат пишется в build/<Имя>.epf (-o/--output <файл> переопределяет)."

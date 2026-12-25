@@ -4,82 +4,100 @@
 [![Release](https://img.shields.io/github/v/release/OniVe/onec-form-tool)](https://github.com/OniVe/onec-form-tool/releases)
 [![npm](https://img.shields.io/npm/v/onec-form-tool)](https://www.npmjs.com/package/onec-form-tool)
 
-`onec-form-tool` — автономный CLI на Rust для сборки внешних обработок (`.epf`)
-и внешних отчётов (`.erf`) 1С:Предприятие 8 из исходников Designer XML — без
-установленной платформы 1С при сборке (за счёт поставляемого `.v8fb`-профиля),
-Python, сервера и телеметрии. Для работы собранного результата в 1С нужна
-собственная лицензия на платформу 1С.
+`onec-form-tool` — автономный CLI и stdio MCP-сервер на Rust для сборки внешних
+обработок (`.epf`) и внешних отчётов (`.erf`) 1С:Предприятие 8 из исходников
+Designer XML. Для сборки не нужны установленная платформа 1С, Python или
+сервер: профиль платформы берётся из `.v8fb`-бандла. Сеть нужна только
+авто-режиму `--target` для загрузки бандла (или `npx` для npm-обёртки);
+ручной режим с локальным бандлом и `--offline` с наполненным кэшем работают
+без сети. Для работы собранных файлов в 1С нужна собственная лицензия на
+платформу 1С.
 
-Инструмент только упаковывает исходники в бинарный контейнер EPF/ERF.
-Синтаксические проверки BSL и форм не входят в его задачи. Ручной режим
-полностью работает без сети: профиль платформы берётся из локального
-`.v8fb`-бандла. Авто-режим `--target` сам выбирает нужный диапазонный
-`.v8fb`-бандл по манифесту `bundles.json` с проверкой sha256 и размера, умеет
-скачивать и кэшировать бандлы и работать офлайн из кэша.
+Инструмент упаковывает исходники в бинарный контейнер EPF/ERF. Проверка
+синтаксиса BSL и форм в его задачи не входит.
 
 ## Возможности
 
-- сборка внешних обработок `.epf` и внешних отчётов `.erf`;
-- профили управляемых форм `4/49`, `4/50`, `4/59`;
-- платформы 8.3.20–8.3.27 и 8.5.4 (см. [таблицу](#поддерживаемые-платформы-и-форматы));
-- бинарные бандлы платформенных профилей `.v8fb` (magic `V8FB`, версия 1);
-- авто-режим `--target`: выбор единственного подходящего бандла по
-  `platform_range` из `bundles.json`, кэш, `--bundle-url`, `--offline`,
-  `--refresh`;
+- сборка `.epf` и `.erf` для платформ 8.3.20–8.3.27 и 8.5.1–8.5.4 (форматы
+  4/49, 4/50, 4/59);
+- авто-режим `--target`: сам выбирает и при необходимости скачивает нужный
+  `.v8fb` по манифесту `bundles.json` с проверкой sha256 и размера (если
+  `size` указан в манифесте), умеет работать из кэша и офлайн;
 - ручной режим `--platform` / `--bundle` / переменные окружения — без сети и
-  без кэша;
-- MCP-сервер по stdio (`onec-form-tool mcp`): инструменты `build`,
-  `platforms`, `inspect_bundle`;
-- без телеметрии;
-- кроссплатформенность: Windows и Unix.
-
-## Требования и сборка
-
-- Rust 1.89+ (edition 2024);
-- `cargo build --release --offline` (или `cargo build --release`, если
-  зависимости ещё не скачаны);
-- бинарник: `target/release/onec-form-tool.exe` (Windows) или
-  `target/release/onec-form-tool` (Unix);
-- тесты: `cargo test` (в том числе `cargo test --offline`).
+  кэша;
+- MCP-сервер по stdio (`build`, `platforms`, `inspect_bundle`);
+- Windows, Linux и macOS, без телеметрии.
 
 ## Быстрый старт
 
+```sh
+# готовый бинарник из GitHub Releases или npm-обёртки
+npx -y onec-form-tool build src/epf/Имя.xml --target 8.3.23
+
+# или сборка из исходников (Rust 1.89+)
+cargo fetch --locked
+cargo build --release --locked
+target/release/onec-form-tool build src/epf/Имя.xml --target 8.3.23
+```
+
+Для офлайн-сборки после `cargo fetch --locked` добавьте `--offline` к
+`cargo build` (на чистом клоне без скачанных зависимостей `--offline` падает).
+
+По умолчанию результат пишется в `build/Имя.epf`; для отчёта укажите
+`-o build/Имя.erf`.
+
 ### Авто-режим
+
+`--target <версия>` выбирает единственный подходящий бандл по `platform_range`
+из `bundles.json`, проверяет кэш и при необходимости скачивает манифест и бандл
+с GitHub Releases (или из источника `--bundle-url`).
 
 ```sh
 onec-form-tool build src/epf/Имя.xml --target 8.3.23
-# результат по умолчанию: build/Имя.epf
-```
-
-`--target <версия>` — явный авто-режим. Инструмент выбирает бандл по
-`bundles.json`, проверяет кэш (манифест, файл, sha256 и размер) и при
-необходимости скачивает манифест и бандл. По умолчанию `--bundle-url` равен
-`https://github.com/OniVe/onec-form-tool/releases/latest/download`:
-манифест берётся из `<base>/bundles.json`, файлы — из `<base>/<file>`.
-
-Если релизные ассеты ещё не выложены или нужен локальный запуск, укажите свой
-источник через `--bundle-url` (каталог с `bundles.json` и `.v8fb`, `file://`
-или HTTP(S)) либо используйте ручной режим.
-
-```sh
-# только локальный кэш (должен быть заранее наполнен), сеть запрещена
+onec-form-tool build src/epf/Имя.xml --target 8.5.1
 onec-form-tool build src/epf/Имя.xml --target 8.3.23 --offline
-# свой источник: локальный каталог, file:// или HTTP(S)
 onec-form-tool build src/epf/Имя.xml --target 8.3.23 --bundle-url ./publish
-onec-form-tool build src/epf/Имя.xml --target 8.3.23 --bundle-url file:///path/to/bundles
-# свой каталог кэша
 onec-form-tool build src/epf/Имя.xml --target 8.3.23 --cache-dir ./.cache/bundles
-# игнорировать кэш и заново скачать манифест и бандл (несовместим с --offline)
 onec-form-tool build src/epf/Имя.xml --target 8.3.23 --refresh
 ```
 
-`--offline` не использует `--bundle-url`: он читает только уже наполненный
-кэш (без кэша — ошибка). Локальный источник (`--bundle-url ./publish`,
-`file://` или HTTP(S)) используется **без** `--offline`.
+- `--bundle-url` принимает HTTP(S), `file://` или локальный каталог с
+  `bundles.json` и `.v8fb` (по умолчанию — `releases/latest/download`).
+- `--offline` использует только уже наполненный кэш (URL не разбирается).
+  `--refresh` перекачивает манифест и бандл заново и несовместим с `--offline`.
+- Кэш привязан к источнику; по умолчанию лежит в
+  `%LOCALAPPDATA%\onec-form-tool\bundles` (Windows) или
+  `$XDG_CACHE_HOME/onec-form-tool/bundles` / `$HOME/.cache/onec-form-tool/bundles`
+  (Linux и macOS).
+- Манифест не подписан: sha256 и размер (если `size` указан в манифесте)
+  защищают целостность бандла, но источник должен быть доверенным (HTTPS или
+  локальный каталог).
+- `.v8fb` v2 совместим только с новым бинарём: бинарь v0.1.2 и старше читает
+  только v1 и на v2-бандле завершается ошибкой формата
+  (`неподдерживаемая версия формата 2 (ожидалась 1)`); новый загрузчик читает
+  и v1, и v2. Обновляйте бинарь вместе с бандлами: после публикации
+  v2-бандлов `--target` по умолчанию (`releases/latest/download`) у старого
+  бинаря перестанет работать до обновления.
 
-Для локального источника скопируйте `bundles.json` и нужные `.v8fb` из
-`profiles` в один каталог (например, `./publish`) и передайте
-`--bundle-url ./publish`.
+### Манифест `bundles.json`
+
+Формат: `version` = `1`; непустой массив `bundles` (≤ 512 записей) из
+объектов с полями `file`, `sha256` (64 hex-символа), `size` (необязателен;
+если задан — проверяется) и `platform_range` (сравнения `>=`, `>`, `<=`, `<`,
+`=` через запятую).
+
+- Лимиты: манифест ≤ 1 MiB, бандл ≤ 256 MiB.
+- `file` — простое имя `[A-Za-z0-9._-]+` с расширением `.v8fb`, без ведущей
+  или замыкающей точки и зарезервированных имён Windows (`CON`, `PRN`, `AUX`,
+  `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`); имена уникальны без учёта регистра,
+  диапазоны `platform_range` не пересекаются.
+- Для `--target` выбирается ровно один подходящий бандл; неоднозначность или
+  отсутствие покрытия — ошибка до скачивания.
+- Для `--bundle-url file://` допустим только пустой host или `localhost`;
+  непустой host (кроме `localhost`) отклоняется. `file:////server/share`
+  (пустой host и путь, начинающийся с `//`) на Windows трактуется как
+  UNC-путь; для сетевого расположения передавайте UNC-путь напрямую
+  (`\\server\share`), а не через `file://`.
 
 ### Ручной режим
 
@@ -91,68 +109,8 @@ onec-form-tool build src/epf/Имя.xml --platform 8.3.23 \
   --bundle profiles/platform-range-8.3.20-8.3.27.v8fb
 ONEC_FORM_BUNDLE=profiles/platform-range-8.3.20-8.3.27.v8fb \
   onec-form-tool build Имя --platform 8.3.27
-EPF_TOOL_BUNDLE=tests/fixtures/platform-8.3.20.v8fb \
-  onec-form-tool build Имя --platform 8.3.20
-# --bundle без --target/--platform: профиль по умолчанию
 onec-form-tool build Имя --bundle tests/fixtures/platform-8.3.20.v8fb
 ```
-
-## Релизы
-
-Готовые бинарники и данные — в [GitHub Releases](https://github.com/OniVe/onec-form-tool/releases):
-архивы `onec-form-tool-<версия>-<платформа>` и сырые бинарники для каждой из семи
-платформ; рядом с каждым файлом — `.sha256`, хэши также перечислены в описании
-релиза. Каждый файл релиза подписан GitHub-аттестацией (Sigstore) — проверяемое
-происхождение сборки.
-
-| Платформа | Архив | Сырой бинарник |
-| --- | --- | --- |
-| Windows x64 | `onec-form-tool-<версия>-win-x64.zip` | `onec-form-tool-<версия>-win-x64.exe` |
-| Windows arm64 | `onec-form-tool-<версия>-win-arm64.zip` | `onec-form-tool-<версия>-win-arm64.exe` |
-| Linux x64 (glibc) | `onec-form-tool-<версия>-linux-x64.tar.gz` | `onec-form-tool-<версия>-linux-x64` |
-| Linux x64 (musl, static) | `onec-form-tool-<версия>-linux-musl-x64.tar.gz` | `onec-form-tool-<версия>-linux-musl-x64` |
-| Linux arm64 | `onec-form-tool-<версия>-linux-arm64.tar.gz` | `onec-form-tool-<версия>-linux-arm64` |
-| macOS arm64 | `onec-form-tool-<версия>-osx-arm64.tar.gz` | `onec-form-tool-<версия>-osx-arm64` |
-| macOS x64 | `onec-form-tool-<версия>-osx-x64.tar.gz` | `onec-form-tool-<версия>-osx-x64` |
-
-**Ассеты данных.** Авто-режим `--target` по умолчанию берёт манифест и бандлы с
-`https://github.com/OniVe/onec-form-tool/releases/latest/download`, поэтому к
-каждому релизу прикладываются `bundles.json`, релизные профили
-`platform-range-8.3.20-8.3.27.v8fb` и `platform-8.5.4.v8fb` и их `.sha256`.
-Происхождение и контрольные суммы — в [profiles/README.md](profiles/README.md) и
-[docs/provenance.md](docs/provenance.md); профили-бандлы — производные данные
-платформы 1С и не покрываются MIT/Apache-лицензией проекта (см. [NOTICE](NOTICE)).
-
-```sh
-# проверка контрольной суммы
-certutil -hashfile onec-form-tool-<версия>-win-x64.zip SHA256        # Windows
-sha256sum -c onec-form-tool-<версия>-linux-x64.tar.gz.sha256         # Linux
-shasum -a 256 -c onec-form-tool-<версия>-osx-arm64.tar.gz.sha256     # macOS
-
-# проверка происхождения сборки (GitHub attestation)
-gh attestation verify onec-form-tool-<версия>-win-x64.exe -R OniVe/onec-form-tool
-```
-
-На macOS скачанный через браузер бинарник может ловить карантин Gatekeeper —
-снимите его (`xattr -d com.apple.quarantine <файл>`).
-
-### npm / npx
-
-Пакет `onec-form-tool` в npm — обёртка, которая скачивает готовый бинарник
-под вашу платформу из GitHub Releases, сверяет sha256 и запускает его.
-Требуется Node.js ≥ 22 (`engines.node` в `npm/package.json`).
-
-```sh
-npx -y onec-form-tool                     # stdio MCP-сервер (запускает `mcp`)
-npx -y onec-form-tool --help              # справка
-npx -y onec-form-tool build src/epf/Имя.xml --target 8.3.23
-```
-
-Без аргументов обёртка запускает `mcp`, поэтому `npx -y onec-form-tool` сразу
-поднимает stdio MCP-сервер. Подробности, пример конфигурации MCP-клиента и
-переменные обёртки — в [npm/README.md](npm/README.md). Пакет публикуется
-workflow `.github/workflows/npm-publish.yml` по тегу `v*` (после публикации
-GitHub Release) в npm и MCP Registry (`io.github.OniVe/onec-form-tool`).
 
 ## Использование
 
@@ -169,139 +127,58 @@ src/epf/<Имя>/
 
 ### Флаги
 
-| Флаг | Режим | Описание |
-|---|---|---|
-| `--target <версия>` | авто | целевая версия платформы; выбор бандла по `bundles.json` |
-| `--platform <версия>` | ручной | выбор профиля в локальном бандле; требует `--bundle` или env |
-| `--bundle <файл>` | ручной | локальный `.v8fb`-бандл; без селектора — профиль по умолчанию |
-| `--bundle-url <URL>` | авто | база с `bundles.json` и `.v8fb`: `http(s)://`, `file://` или локальный каталог |
-| `--cache-dir <dir>` | авто | каталог кэша бандлов |
-| `--offline` | авто | только локальный кэш, сеть запрещена |
-| `--refresh` | авто | перекачать манифест и бандл, игнорируя кэш; несовместим с `--offline` |
-| `--format <4/49\|4/50\|4/59>` | оба | селектор формата формы |
-| `--xml <2.13\|2.14\|2.15\|2.16\|2.20\|2.22>` | оба | селектор XML-схемы исходника |
-| `--compat <версия>` | оба | селектор совместимости профиля |
-| `-o`, `--output <файл>` | оба | путь результата (по умолчанию `build/<Имя>.epf`); нельзя на исходник/бандл/файл `--config` и внутрь каталога `--config` или кэша авто-режима |
-| `--config <src/cf>` | оба | каталог конфигурации для `DynamicList` и ссылок на метаданные |
-| `-h`, `--help` | — | справка (в любой позиции, включая `build --help`), код 0 |
+| Флаг | Описание |
+|---|---|
+| `--target <версия>` | авто-режим: целевая версия платформы |
+| `--platform <версия>` | ручной режим: профиль в локальном бандле (нужен `--bundle` или env) |
+| `--bundle <файл>` | ручной режим: локальный `.v8fb`; без селектора — профиль по умолчанию только у однопрофильного бандла |
+| `--bundle-url <URL>` | авто-режим: база с `bundles.json` и `.v8fb` |
+| `--cache-dir <dir>` | авто-режим: каталог кэша бандлов |
+| `--offline` | авто-режим: только кэш, без сети |
+| `--refresh` | авто-режим: перекачать манифест и бандл |
+| `--format <4/49\|4/50\|4/59>` | селектор формата формы |
+| `--xml <2.13\|2.14\|2.15\|2.16\|2.20\|2.21\|2.22>` | селектор XML-схемы исходника |
+| `--compat <версия>` | селектор совместимости профиля |
+| `-o`, `--output <файл>` | путь результата (по умолчанию `build/<Имя>.epf`) |
+| `--config <src/cf>` | каталог конфигурации для `DynamicList` и ссылок на метаданные |
+| `-h`, `--help` | справка (в том числе `build --help`) |
 
-Верхнеуровневый `help` работает только единственным аргументом; после `build` это позиционный аргумент.
+Селекторы уточняют профиль в обоих режимах. XML-схема исходника не может быть
+новее схемы профиля. `--config` обычно определяется автоматически как `src/cf`.
+`-o` не должен совпадать с исходником, бандлом или файлом `--config`, а также
+находиться внутри каталога `--config`, каталога исходника `<Имя>/` или каталога
+кэша авто-режима (включая `bundles.json`, `.source`, `.v8fb`). Нарушение —
+ошибка до записи (CLI — код 1, MCP — `isError: true`).
 
 ### Переменные окружения
 
 - `ONEC_FORM_BUNDLE` — путь к локальному `.v8fb` для ручного режима; приоритет
-  `--bundle` > `ONEC_FORM_BUNDLE` > `EPF_TOOL_BUNDLE` (устаревшее имя, fallback).
-- Пустые/пробельные значения считаются незаданными; пробелы вокруг пути
-  обрезаются. Невалидный непустой `ONEC_FORM_BUNDLE` не откатывается на
-  `EPF_TOOL_BUNDLE` (код 1). В авто-режиме env не используется: непустое
-  значение конфликтует с `--target` (уберите env или используйте ручной
-  режим), код 2.
+  `--bundle` > `ONEC_FORM_BUNDLE` > `EPF_TOOL_BUNDLE` (устаревшее имя).
+- Пустые и пробельные значения считаются незаданными, пробелы вокруг пути
+  обрезаются. При пустом/пробельном `ONEC_FORM_BUNDLE` используется fallback
+  на `EPF_TOOL_BUNDLE`; невалидный непустой `ONEC_FORM_BUNDLE` не откатывается
+  на `EPF_TOOL_BUNDLE` (код 1). В авто-режиме непустое (после обрезки)
+  значение конфликтует с `--target` (код 2).
 
-### Режимы и запрещённые комбинации
+### Режимы и коды возврата
 
-| Комбинация | Поведение |
-|---|---|
-| `--target` (+ селекторы, `-o`, `--config`, флаги авто-режима) | авто-режим |
-| `--platform` + `--bundle`/env | ручной режим, профиль по версии |
-| `--bundle` без `--target`/`--platform` | ручной режим, профиль по умолчанию |
-| `--platform` без `--bundle`/env | ошибка, код 1, сеть не используется |
-| `--target` + `--bundle`, `--platform` или непустые env | запрещено, код 2, без сети и вывода |
-| ручной режим + любой из `--bundle-url`, `--cache-dir`, `--offline`, `--refresh` | запрещено, код 2 |
-| `--target --offline --refresh` | запрещено, код 2 |
-| повтор флага, отсутствие значения, неизвестный флаг | ошибка аргументов, код 2 |
-| пустая/неканоническая версия в `--target`/`--platform`, пустой `--bundle`/`--cache-dir`/`--bundle-url` (кроме `--bundle-url` в `--offline`) | ошибка, код 1 |
+- `--target` — авто-режим; совместим с селекторами, `-o`, `--config` и
+  флагами авто-режима; несовместим с `--bundle`, `--platform` и непустыми
+  `ONEC_FORM_BUNDLE`/`EPF_TOOL_BUNDLE` (код 2).
+- `--platform` + `--bundle`/env и `--bundle` без `--target`/`--platform` —
+  ручной режим. Без селектора допустим только однопрофильный бандл; для
+  диапазонного нужен `--platform`/`--format`/`--xml`/`--compat`.
+- В ручном режиме `--bundle-url`, `--cache-dir`, `--offline`, `--refresh`
+  запрещены (код 2).
+- `--target --offline --refresh`, повтор флага, отсутствие значения,
+  неизвестный флаг — ошибка аргументов (код 2), без сети и записи.
+- `--platform` без `--bundle`/env — ошибка, код 1 (сеть не используется).
+- Пустые/неканонические версии в `--target`/`--platform` и пустые пути
+  `--bundle`/`--cache-dir`/`--bundle-url` (кроме `--bundle-url` с `--offline`)
+  — ошибка, код 1.
 
-Коды возврата: `0` — успех; `1` — ошибка сборки, ввода-вывода или селектора; `2` — ошибка аргументов или конфликт режимов.
-
-### Селекторы профиля, `-o` и `--config`
-
-```sh
-onec-form-tool build src/epf/Имя.xml --target 8.5.4.2072 \
-  --format 4/59 --xml 2.22 --compat 8.5.4 -o build/Имя.epf
-onec-form-tool build src/epf/Имя.xml --target 8.3.27
-onec-form-tool build src/epf/Имя.xml --target 8.3.23 --config src/cf
-onec-form-tool build src/epf/Имя.xml --bundle tests/fixtures/platform-8.3.20.v8fb \
-  --format 4/49 --xml 2.13
-```
-
-- Версии канонические, без ведущих нулей; допустим числовой patch-компонент
-  (`8.5.4.2072`). XML-схема исходника новее схемы профиля — ошибка; равная
-  или более старая допускается.
-- `--compat` должен входить в compat выбранного профиля/overlay (например,
-  8.3.23, 8.3.27 или 8.5.4). Уточнение профиля работает в обоих режимах;
-  `--config` нужен для `DynamicList` и ссылок на метаданные (обычно
-  определяется автоматически как `src/cf`).
-- `-o`/`--output` не должен совпадать с исходником, файлом бандла или файлом
-  `--config`, а также находиться внутри каталога `--config` (если `--config`
-  указывает на существующий каталог) или внутри каталога кэша авто-режима
-  (`--cache-dir`, включая `bundles.json`, `.source` и `.v8fb`). Нарушение —
-  понятная ошибка до записи (CLI — код 1, MCP — `isError=true`); исходные
-  файлы, конфигурация и кэш не изменяются.
-
-## Авто-режим и бандлы
-
-### Манифест `bundles.json`
-
-```json
-{
-  "version": 1,
-  "bundles": [
-    {"file": "platform-range-8.3.20-8.3.27.v8fb",
-     "sha256": "ad9251a4e5f1818aba519766181b7bf8c43394b19dd7d0a00ff2b744e8f96aaf",
-     "size": 1787926, "platform_range": ">=8.3.20,<8.3.28"},
-    {"file": "platform-8.5.4.v8fb",
-     "sha256": "10acfdc6a2798154f3fec4db086179925dfcb1d44d305dd84e1f16f0e6b05846",
-     "size": 496585, "platform_range": ">=8.5.4,<8.6"}
-  ]
-}
-```
-
-- `version` обязан быть `1`; `bundles` — непустой массив не более чем из 512
-  записей; манифест — не более 1 MiB; бандл — не более 256 MiB. `sha256` —
-  64 hex-символа; `size` необязателен, но если задан, проверяется.
-- `file` — простое имя по белому списку `[A-Za-z0-9._-]+` с расширением
-  `.v8fb`, без зарезервированных имён Windows; имена уникальны без учёта
-  регистра.
-- `platform_range` — сравнения `>=`, `>`, `<=`, `<`, `=` через запятую.
-  Диапазоны записей не должны пересекаться (включая одинаковые и вложенные);
-  проверка за O(n log n), пересечение — ошибка до скачивания.
-- Для `--target` выбирается ровно один подходящий бандл; неоднозначность или
-  отсутствие покрытия — ошибка до скачивания. Поля `bundle_id`/`name`
-  необязательны и игнорируются загрузчиком.
-
-Покрытие релизных бандлов:
-
-| `--target` | Бандл |
-|---|---|
-| 8.3.20–8.3.27 (`>=8.3.20,<8.3.28`) | `platform-range-8.3.20-8.3.27.v8fb` |
-| 8.5.4–8.5.x (`>=8.5.4,<8.6`) | `platform-8.5.4.v8fb` |
-
-Не покрыты: 8.3.0–8.3.19 (ниже 8.3.20), 8.3.28–8.4.x, 8.5.0–8.5.3, 8.6 и выше.
-
-### Кэш и загрузка
-
-- Каталог кэша по умолчанию: Windows — `%LOCALAPPDATA%\onec-form-tool\bundles`;
-  Unix — `$XDG_CACHE_HOME/onec-form-tool/bundles` или
-  `$HOME/.cache/onec-form-tool/bundles`. В кэше лежат `bundles.json`, файлы
-  `.v8fb` и служебный `.source` (ключ источника).
-- Cache-hit: кэш-манифест покрывает `--target`, sha256 и размер файла
-  совпадают с манифестом, а `.source` совпадает с текущим источником
-  (включая дефолтный URL) — сеть не используется даже без `--offline`.
-  Кэш привязан к источнику: смена источника или явный `--bundle-url`,
-  отличающийся от `.source`, инвалидирует кэш; манифест и `.source`
-  сохраняются только после успешной проверки бандла.
-- Загрузка идёт во временный файл в каталоге кэша; sha256 и размер проверяются
-  до атомарного переименования. Ошибка не портит кэш, временный файл
-  удаляется; устаревшие временные файлы (старше 24 часов) удаляются
-  best-effort.
-- `--offline` использует только кэш (URL не разбирается); без кэша или при
-  повреждении — ошибка с путём кэша и источником. `--refresh` игнорирует кэш
-  и перекачивает манифест и бандл; с `--offline` несовместим.
-- Для `file://` допустим только пустой host или `localhost`; UNC через
-  `file://` не поддерживается (используйте `\\server\share`). Модель доверия:
-  sha256 и размер связывают бандл с манифестом, но манифест не подписан —
-  используйте HTTPS или доверенный источник; `--offline` опирается на ранее
-  проверенный кэш.
+Коды возврата: `0` — успех; `1` — ошибка сборки, ввода-вывода или селектора;
+`2` — ошибка аргументов или конфликт режимов.
 
 ## Поддерживаемые платформы и форматы
 
@@ -312,91 +189,115 @@ onec-form-tool build src/epf/Имя.xml --bundle tests/fixtures/platform-8.3.20.
 | 8.3.22 | 4/49 | 2.15 | 66 / 2384 | `platform-range-8.3.20-8.3.27.v8fb` (overlay 8.3.22) |
 | 8.3.23 | 4/50 | 2.16 | 66 / 2404 | `platform-range-8.3.20-8.3.27.v8fb` (база) |
 | 8.3.27 | 4/50 | 2.20 | 66 / 2405 | `platform-range-8.3.20-8.3.27.v8fb` (overlay 8.3.27) |
+| 8.5.1 | 4/59 | 2.21 | 68 / 2859 | `platform-8.5.1.v8fb` |
 | 8.5.4 | 4/59 | 2.22 | 69 / 2939 | `platform-8.5.4.v8fb` |
 
-8.3.24–8.3.26 контрактно покрыты диапазоном базы 8.3.23 (`>=8.3.23,<8.3.28`),
-но отдельно платформой не проверялись; их значения не входят в `compat`.
-Версии ниже 8.3.20 (8.3.0–8.3.19) не покрыты.
+Диапазон 8.3.24–8.3.26 покрыт базой 8.3.23, но отдельно платформой не
+проверялся; в `compat` входят только 8.3.23 и 8.3.27 (например,
+`--compat 8.3.24` — ошибка). Диапазон 8.5.1–8.5.3 покрыт профилем 8.5.1, а
+8.5.4 и последующие 8.5.x — профилем 8.5.4 (в `compat` входят 8.5.1 и
+8.5.4 соответственно). Не покрыты версии ниже 8.3.20, 8.3.28–8.4.x, 8.5.0 и
+8.6+.
 
 ### Что поддерживается
 
-- корневые XML-схемы 2.13–2.16, 2.20, 2.22; `ExternalDataProcessor` (EPF) и
-  `ExternalReport` (ERF: заголовок отчёта, группы/копиинфо, свойства формы
-  отчёта `ReportFormType`, `AutoShowState`, `ReportResultViewMode`,
-  `ReportResult`, `DetailsData`, `VariantAppearance`, пустой
-  `MainDataCompositionSchema`);
-- модуль объекта и модули форм (текст в CRLF, UTF-8 BOM у модуля объекта);
-- реквизиты формы: примитивные и ссылочные типы (через `--config`), табличные
-  значения, `MainAttribute`, `SavedData`, `FillCheck`, роли `View`/`Edit`,
-  `DynamicList` (ручной запрос, `MainTable`, `filter`/`order`/
-  `conditionalAppearance`/`GroupItems`);
-- команды формы, `CommandSet`, `CommandInterface`, `Parameters`, события формы
-  и элементов, свойства заголовка формы (включая `SettingsStorage`, `BaseForm`,
-  `CommandInterface`), `Form.SaveWindowSettings`;
-- элементы формы: `InputField`, `LabelField`, `CheckBoxField`, `RadioButtonField`,
-  `CalendarField`, `ChartField`, `GanttChartField`, `SpreadSheetDocumentField`,
-  `FormattedDocumentField`, `PDFDocumentField`, `RepresentableDocumentField`
-  (8.5.4), остальные типы из каталога, декорации, кнопки, группы, страницы,
-  таблицы, командные панели и дополнения (`AutoCommandBar`, `ContextMenu`,
-  `ExtendedTooltip`, `SearchStringAddition`, `ViewStatusAddition`,
-  `SearchControlAddition`);
-- `Table` и вложенный `<Table>` (4/50: `InputField`, `PDFDocumentField`; 4/59:
-  `InputField`, `PDFDocumentField`, `LabelField`, `CheckBoxField`,
-  `PictureField`, `TextDocumentField`, `RepresentableDocumentField`);
-- multiple-values и свойства выбора `InputField` в 4/50 (`MultipleValues*`,
-  `AutofillHint`, `ExtendedEditMultipleValues`), `GanttChartField`-свойства,
-  `PDFDocumentField.ViewStatusLocation` в overlay 8.3.27;
-- свойства 8.5.4: `ScaleVariant`, `WindowViewMode`, `CreateButtonsGroupPicture`,
-  `FormItemRef`/form-bag; цвета (`auto`, `#RRGGBB`, `web:*`, `win:*`,
-  `style:*`), шрифты, рамки, `StdPicture.*`, `Shortcut` и др. по oracle-схеме.
+- `ExternalDataProcessor` (EPF) и `ExternalReport` (ERF), включая реквизиты
+  отчёта и пустой `MainDataCompositionSchema`;
+- управляемые формы 4/49, 4/50, 4/59: реквизиты (примитивные и ссылочные через
+  `--config`, табличные значения, `DynamicList`), команды, параметры, события,
+  свойства заголовка формы, модули в CRLF (UTF-8 BOM у модуля объекта);
+- элементы форм из каталога платформы, включая `InputField`, поля ввода,
+  выбора и документов, `Table` и вложенные `<Table>` по allowlist, кнопки,
+  группы, страницы, таблицы, командные панели и дополнения;
+- свойства 8.5.1/8.5.4 (`ScaleVariant`, `WindowViewMode`, `FormItemRef`,
+  цвета, шрифты, `StdPicture.*`, `Shortcut` и др.) по oracle-схеме;
+  `RepresentableDocumentField` в 8.5.1 отсутствует и отвергается.
 
 ### Ограничения
 
 - Неподдерживаемые конструкции завершают сборку понятной ошибкой, а не
-  игнорируются молча: непустой `MainDataCompositionSchema` и макеты отчёта,
-  обычные (неуправляемые) формы, `AuxiliaryForm`, дочерние объекты кроме
-  `Form`, макеты/табличные документы; внешние команды метаданных
-  `StandardCommand.*` (доступны `CommonCommand.*`, `Form.StandardCommand.*`,
-  `Form.Command.*`, `0:<uuid>`).
-- Отвергаются структурные свойства уровня корня `<Form>` (`ContextMenu`,
-  `ExtendedTooltip`, `SearchStringAddition`, `SearchControlAddition`,
-  `ViewStatusAddition`), `Source` у дополнений, `Form.Table` и вложенный
-  `<Table>` вне allowlist (в 4/49 — любой вложенный).
-- В 4/59 явные `RowActionsPanel`/`SelectedItemsActionsPanel` и любое непустое
-  `<PredefinedChildItems>` отвергаются fail-closed; автоматически создаваемые
-  платформой панели поддержаны.
-- В 8.5.4 `WindowViewMode` `InMainWindow`/`InDialogWindow` отвергаются
-  (платформа пишет их недетерминированно), `Table.RowActionsShowType=ShowAlways`
-  отвергается загрузчиком 8.5.4; часть свойств — noop с валидацией по
-  каталогу (`ShowInCard`/`FixInCard`/`DisplayImportance` и др.), неизвестный
-  тип каталога — ошибка.
-- Байты `.epf` могут отличаться между запусками (timestamp контейнера) при
-  одинаковом логическом содержимом — сравнивайте структуру
-  формы/контейнера.
+  игнорируются: непустой `MainDataCompositionSchema` и макеты отчёта, обычные
+  формы, `AuxiliaryForm`, дочерние объекты кроме `Form`, макеты и табличные
+  документы, `StandardCommand.*` в метаданных.
+- Ряд структурных свойств и панелей (в т.ч. в 4/59, 8.5.1 и 8.5.4)
+  отвергается fail-closed; неподдерживаемый тип свойства — ошибка.
+- В 8.5.1/8.5.4 значения `WindowViewMode` `InMainWindow`/`InDialogWindow`
+  отвергаются (платформа пишет их недетерминированно).
+- В 8.5.1 `RepresentableDocumentField` не поддерживается (в 8.5.4 тип
+  поддержан); явные панели `RowActionsPanel`/`SelectedItemsActionsPanel`
+  отвергаются.
+- В 4/59 явные `RowActionsPanel`/`SelectedItemsActionsPanel` и непустой
+  `PredefinedChildItems` отвергаются (XML-загрузчик платформы их отбрасывает);
+  автоматически создаваемые панели поддержаны.
+- Байты `.epf` могут отличаться между запусками из-за timestamp контейнера и
+  генерируемых UUID в записи `versions` (`src/epf.rs`); сравнивайте
+  структуру, а не байты (golden-тесты игнорируют UUID `versions`).
 - Глубина вложенности исходного XML и скобочного формата ограничена 512
-  уровнями (`MAX_XML_DEPTH`/`MAX_BRACE_DEPTH`); превышение — понятная ошибка
-  парсинга (`XML: превышена максимальная глубина вложенности (512)` или
-  `скобочный формат: превышена максимальная глубина вложенности (512)`), без
-  переполнения стека.
-- Ручной режим требует локальный `.v8fb`: встроенных данных платформы в
+  уровнями; превышение — ошибка парсинга без переполнения стека.
+- В ручном режиме нужен локальный `.v8fb`: встроенных данных платформы в
   бинарнике нет.
+
+## Производительность
+
+На одном хосте (Windows 10, i5-12400, 16 ГБ) ручной офлайн-режим
+`onec-form-tool` (release, замер 2026-12-25 после перехода на `.v8fb` v2 с
+per-section deflate и ленивой распаковкой; перезамер) собирает 27 кейсов на 23
+фикстурах за медианные 18.7–26.7 мс;
+`1cv8 DESIGNER` (файловая ИБ + клиентская лицензия) на тех же исходниках —
+1.46–1.65 с (8 из 10 успешных 8.3.20 — 1.46–1.53 с), то есть ×57–82 на
+типичных кейсах (для 8.5.1 — ×72). Пик памяти — ≈8.9–10.1 MiB (медианы
+четырёх кейсов, polling `PeakWorkingSet64`) против
+473–693 MiB у DESIGNER. До оптимизации range-профили 8.3.x шли за
+41.7–47.1 мс, одиночные 8.5.x — за 23.4–24.7 мс (пик памяти 14.3–34.6 MiB);
+после v1-оптимизации загрузки без сжатия было 19.7–27.2 мс и 10.2–10.7 MiB.
+На 8.5.x переход на v2 добавил ~2–4 мс на распаковку секций (≈10–20%), на
+range-профилях разница в пределах шума. Замеры: 1 прогрев + 10 прогонов
+(медиана), у DESIGNER — 3 прогона; DESIGNER — из замеров 2026-12-24/25.
+Числа — примерный снимок одного прогона на указанном хосте: фоновая нагрузка
+даёт разброс ±15–20% к общему диапазону на тихой машине; отдельные профили
+и старт `--help` в повторных прогонах могут отклоняться сильнее (до +36% и
+до +59%), числа — снимок, а не предел; пик памяти снят polling-опросом (3–7
+опросов на прогон).
+
+| Платформа | `onec-form-tool`, median | `1cv8 DESIGNER`, median¹ | Ускорение |
+|---|---:|---:|---:|
+| 8.3.20 | 18.7–23.2 мс | 1.46–7.53 с² | ×63–402 |
+| 8.3.21 | 21.4 мс | 1.54 с | ×72 |
+| 8.3.22 | 23.0 мс | 1.56 с | ×68 |
+| 8.3.23 | 19.4–24.2 мс | 1.49–1.53 с | ×62–79 |
+| 8.3.27 | 23.2–26.7 мс | 1.51–1.65 с | ×57–71 |
+| 8.5.1 | 22.0 мс | 1.58 с | ×72 |
+
+¹ Файловая ИБ + клиентская лицензия, N=3 (8.5.1 — 1/1 успешно). ² 8 из 10
+успешных кейсов — 1.46–1.53 с (типично ×63–82); `Oracle449DynamicList`/`Features`
+~7.5 с на ИБ с загруженной конфигурацией; `Oracle449FormKindsReg` — fail.
+
+```sh
+bun tests/bench/perf-tool.ts --runs 10 --startup-runs 20
+pwsh -File tests/bench/perf-memory.ps1 -Runs 5
+```
+
+Отчёты по умолчанию пишутся во временный каталог ОС. Методика, ограничения и
+подробные таблицы — в [docs/perf.md](docs/perf.md).
 
 ## MCP-сервер (stdio)
 
-Та же сборка доступна как MCP-сервер (Model Context Protocol) по stdio:
-
 ```sh
 onec-form-tool mcp
-onec-form-tool mcp --help
 ```
 
-stdout используется только для newline-разделённых JSON-RPC-сообщений MCP;
-логи и диагностика пишутся в stderr. Ошибки выполнения инструментов возвращаются как
-tool result с `isError: true` (сервер продолжает работать), а не завершают
-процесс. Неизвестный инструмент — protocol error JSON-RPC `-32602`
-(`invalid_params`), без `result`. Строка с некорректным JSON пропускается
-транспортом `rmcp` без ответа (известное ограничение, см.
-[docs/development.md](docs/development.md)); сервер продолжает работать.
+stdout используется только для JSON-RPC, логи и диагностика пишутся в stderr.
+Ошибки инструментов возвращаются как tool result с `isError: true`; неизвестный
+инструмент — JSON-RPC `-32602`. Инструменты:
+
+- `build` — собрать `.epf`/`.erf`; аргументы соответствуют флагам CLI
+  (`source`, `target`, `bundle`, `platform`, `bundle_url`, `cache_dir`,
+  `offline`, `refresh`, `format`, `xml`, `compat`, `output`, `config`).
+  Возвращает JSON `{ok, source, output, bytes, bundle, profile}`.
+- `platforms` — справочник: покрытые версии, бандлы, профили, форматы,
+  селекторы и каталог кэша по умолчанию.
+- `inspect_bundle` — `{bundle}` → сведения о `.v8fb`, включая все разрешённые
+  профили и overlay-варианты.
 
 Пример конфигурации MCP-клиента:
 
@@ -411,148 +312,75 @@ tool result с `isError: true` (сервер продолжает работат
 }
 ```
 
-Для Unix укажите путь к `target/release/onec-form-tool` (или установленному
-бинарнику).
+Через npm-обёртку: `"command": "npx", "args": ["-y", "onec-form-tool"]`.
+Пути в аргументах локальны для процесса сервера. Для ERF явно задавайте
+`output` с расширением `.erf`; к `output` применяются те же ограничения, что
+и к `-o`. Подробности об отмене запросов и EOF — в
+[docs/development.md](docs/development.md).
 
-Через npm-обёртку: `"command": "npx", "args": ["-y", "onec-form-tool"]`
-(без аргументов обёртка сама добавляет `mcp`) — см. [npm/README.md](npm/README.md).
+## Релизы и npm
 
-Инструменты:
+Готовые бинарники и данные — в [GitHub Releases](https://github.com/OniVe/onec-form-tool/releases):
+архивы и сырые бинарники для Windows x64/arm64, Linux x64 (glibc и musl) и
+arm64, macOS arm64/x64, рядом `.sha256` и GitHub-аттестации. Туда же
+прикладываются `bundles.json`, релизные `.v8fb` и их `.sha256`.
 
-- `build` — собрать `.epf`/`.erf` из исходника Designer XML; аргументы
-  соответствуют флагам CLI: `source` (обязателен), `target` — авто-режим,
-  `bundle`/`platform` — ручной режим (плюс env `ONEC_FORM_BUNDLE`/
-  `EPF_TOOL_BUNDLE`), `bundle_url`, `cache_dir`, `offline`, `refresh`,
-  селекторы `format`/`xml`/`compat`, `output`, `config`. Возвращает JSON
-  `{ok, source, output, bytes, bundle, profile}` (профиль: `id`, `platform`,
-  `platform_range`, `format`, `xml_schema`, `compat`, `overlays`, `layout`).
-- `platforms` — справка без аргументов: покрытые диапазоны и бандлы
-  (`8.3.20–8.3.27`, `8.5.4–8.5.x`), профили, форматы, XML-схемы, непокрытые
-  версии (включая ниже 8.3.20 и 8.3.28–8.4.x), `bundle_url` и каталог кэша по
-  умолчанию, режимы и селекторы.
-- `inspect_bundle` — `{bundle}` (путь к локальному `.v8fb`) → `bundle_id`,
-  `platform_range`, `payload_sha256`, число `overlays` и `sections`, массив
-  `profiles` — resolved-варианты профилей, включая эффективные overlay-варианты
-  `<base>+<overlay>` (id, platform, platform_range, format, xml_schema,
-  compat, активные `overlays`, layout). Для 8.3-бандла это 5 вариантов:
-  `platform-8.3.20`, `platform-8.3.21`,
-  `platform-8.3.21+platform-8.3.22-overlay`, `platform-8.3.23`,
-  `platform-8.3.23+platform-8.3.27-overlay` — они согласованы с тем, что
-  реально резолвит `build` (`platform` 8.3.22 → overlay 8.3.22, 8.3.27 →
-  overlay 8.3.27).
-
-Примеры аргументов `tools/call`:
-
-```json
-{"source": "src/epf/Имя.xml", "target": "8.3.23", "bundle_url": "./publish", "cache_dir": "./.cache/bundles"}
-{"source": "src/epf/Имя.xml", "bundle": "profiles/platform-range-8.3.20-8.3.27.v8fb", "platform": "8.3.23", "output": "build/Имя.epf"}
-{"bundle": "profiles/platform-8.5.4.v8fb"}
+```sh
+certutil -hashfile onec-form-tool-<версия>-win-x64.zip SHA256        # Windows
+sha256sum -c onec-form-tool-<версия>-linux-x64.tar.gz.sha256         # Linux
+shasum -a 256 -c onec-form-tool-<версия>-osx-arm64.tar.gz.sha256     # macOS
+gh attestation verify onec-form-tool-<версия>-win-x64.exe -R OniVe/onec-form-tool
 ```
 
-Пути в аргументах — локальные для процесса сервера (относительные
-разрешаются от его рабочего каталога). Авто-режим `target` может обращаться к
-сети по `bundle_url` (по умолчанию `DEFAULT_BUNDLE_URL`) и писать в кэш; для
-полностью локальной работы используйте ручной режим с `bundle` или авто-режим
-с локальным `bundle_url` (каталог или `file://`) и `cache_dir` **без**
-`offline` (`offline` — только для уже наполненного кэша). Для ERF
-рекомендуется явно задавать `output` с расширением `.erf` (по умолчанию
-`build/<Имя>.epf`). Конфликты режимов и недопустимые флаги возвращаются как
-ошибка инструмента с тем же смыслом, что и у CLI. `output` подчиняется тем же
-ограничениям, что и `-o` CLI: нельзя на исходник/бандл/файл `config`, внутрь
-каталога `config`, каталога кэша авто-режима или каталога исходника
-`<Имя>/` (Forms/*.xml, Ext/ObjectModule.bsl и т. п.).
+На macOS скачанному через браузер бинарнику может мешать карантин Gatekeeper:
+`xattr -d com.apple.quarantine <файл>`.
 
-Отмена и EOF: при `notifications/cancelled` MCP-протокол (`rmcp`) подавляет
-ответ по отменённому запросу — клиент не получает ни `result`, ни `error`.
-`build` проверяет отмену до старта, при ожидании семафора (`biased`: ветвь
-отмены первая) и повторно сразу после получения permit — отменённая до старта
-или в очереди сборка не запускается и output не пишет. Уже запущенная
-синхронная сборка не прерывается: её output может быть записан, но ответ по
-отменённому id не отправляется (ни `result`, ни `isError`). `inspect_bundle` и
-`build` выполняются в `spawn_blocking` под отдельными семафорами (по 1),
-поэтому `ping` и `platforms` остаются отзывчивыми. При EOF stdin MCP-сервер
-завершается; если в этот момент идёт blocking-сборка или сетевая загрузка,
-runtime ждёт её завершения (до сетевого таймаута, около 120 с).
+npm-пакет `onec-form-tool` (Node.js ≥ 22) скачивает бинарник под вашу
+платформу, сверяет sha256 и запускает его. Без аргументов запускается
+stdio MCP-сервер.
+
+```sh
+npx -y onec-form-tool                     # MCP-сервер
+npx -y onec-form-tool --help              # справка
+npx -y onec-form-tool build src/epf/Имя.xml --target 8.3.23
+```
+
+Переменные обёртки и детали — в [npm/README.md](npm/README.md).
 
 ## Лицензирование и происхождение данных
 
-- Код проекта распространяется под двойной лицензией MIT OR Apache-2.0:
+- Код проекта — двойная лицензия MIT OR Apache-2.0:
   [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE).
-- Данные и бандлы платформенных профилей (`data/*`, `tools/*.json`,
-  `profiles/*.v8fb`, `tests/fixtures/*.v8fb` и golden `*.epf`/`*.erf`)
-  являются производными/выводом платформы 1С:Предприятие и **не покрываются**
-  MIT/Apache-лицензией проекта; подробности и дисклеймер — в
-  [NOTICE](NOTICE), происхождение и контрольные суммы — в
-  [docs/provenance.md](docs/provenance.md).
-- Проект не связан с 1С и не является официальным продуктом 1С; товарные
-  знаки 1С принадлежат правообладателю. Для работы с 1С (использования
-  собранных файлов в платформе) нужна собственная лицензия на платформу 1С.
-- Зависимости проекта распространяются под своими лицензиями.
+- Данные платформенных профилей (`data/*`, `tools/*.json`, `profiles/*.v8fb`,
+  `tests/fixtures/*.v8fb` и golden `*.epf`/`*.erf`) — производные данные
+  платформы 1С и **не покрываются** MIT/Apache-лицензией проекта; см.
+  [NOTICE](NOTICE), [docs/provenance.md](docs/provenance.md) и
+  [profiles/README.md](profiles/README.md).
+- Проект не связан с 1С и не является официальным продуктом 1С; для работы
+  собранных файлов нужна собственная лицензия на платформу 1С.
 
 ## Разработка
 
-Тесты: `cargo test` (и `cargo test --offline`), для npm-обёртки — `cd npm && node --test`;
-проверки перед PR —
-`cargo fmt --all -- --check`, `cargo clippy --locked --all-targets -- -D warnings`,
-`cargo test --locked`. CI (`.github/workflows/ci.yml`) выполняет их на Windows и
-Linux, проверяет LF-переводы строк по `.gitattributes` и на Linux пересобирает
-`bundle-build` в tmp-каталог, сверяя результат с `profiles/*.v8fb` и
-`bundles.json`. Структура проекта (кратко):
-
-- `src/main.rs` — CLI (авто/ручной режимы, коды 0/1/2);
-- `src/build_api.rs` — общая логика сборки для CLI и MCP (режимы, конфликты,
-  выбор бандла/профиля, сборка);
-- `src/mcp.rs` — stdio MCP-сервер (`onec-form-tool mcp`, `rmcp`): инструменты
-  `build`, `platforms`, `inspect_bundle`;
-- `src/auto_bundle.rs` — авто-режим: `bundles.json`, выбор бандла, кэш,
-  загрузка, sha256 и атомарная запись;
-- `src/bundle.rs` — `.v8fb` v1: загрузчик, профили/overlays, селектор,
-  компилятор из `data/*`;
-- `src/form.rs`, `src/epf.rs`, `src/container.rs`, `src/xml.rs`, `src/brace.rs`
-  — сборка форм 4/49, 4/50, 4/59, контейнер EPF/ERF, XML и скобочный формат;
-- `src/bin/` — `bundle-build`, `gen-data`, `oracle-schema`,
-  `extract-platform-model`;
-- `data/` — сгенерированные шаблоны, пути, кодеки, события и карты;
-- `tools/` — XDTO-каталоги платформ и компактные схемы;
-- `profiles/` — релизные `.v8fb`-профили (provenance в
-  [docs/provenance.md](docs/provenance.md));
-- `tests/` — unit/integration-тесты и синтетические фикстуры
-  (`tests/fixtures/`); `tests/mcp.rs` — интеграционные тесты MCP-сервера
-  поверх stdio (без сети).
-
-Сборка бандлов:
-
 ```sh
-# 8.3-диапазон: >=8.3.20,<8.3.28 (8.3.20–8.3.27, 4/49 + 4/50 с overlay)
-cargo run --release --bin bundle-build -- --range \
-  --data data --catalog tools/platform_logform_catalog.json \
-  --out profiles/platform-range-8.3.20-8.3.27.v8fb
-
-# 8.5.4: >=8.5.4,<8.6, профиль 8.5.4 (4/59, XML 2.22, 69/2939)
-cargo run --release --bin bundle-build -- --only-85 \
-  --data data --catalog tools/platform_logform_catalog.json \
-  --out profiles/platform-8.5.4.v8fb
-
-# combined >=8.3.20,<8.6 — только тестовая фикстура, в bundles.json не входит
-cargo run --release --bin bundle-build -- --range-85 \
-  --data data --catalog tools/platform_logform_catalog.json \
-  --out tests/fixtures/platform-range-8.3.20-8.5.v8fb
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cd npm && node --test
+cd npm && node scripts/validate-server.js
 ```
 
-`--range`, `--only-85` и `--range-85` взаимоисключающие; по умолчанию собирается одиночный бандл 8.3.20.
+Устройство `.v8fb`, генерация `data/`, `bundle-build`, тестирование, CI и
+подготовка релиза описаны в [docs/development.md](docs/development.md).
+Структура проекта:
 
-| Файл | Назначение | sha256 (начало) | Размер |
-|---|---|---|---|
-| `profiles/platform-range-8.3.20-8.3.27.v8fb` | релизный 8.3-бандл | `ad9251a4…` | 1787926 |
-| `profiles/platform-8.5.4.v8fb` | релизный 8.5.4-бандл | `10acfdc6…` | 496585 |
-| `tests/fixtures/platform-8.3.20.v8fb` | synthetic-бандл профиля 8.3.20 (test-only) | `2ab9c976…` | 386495 |
-| `tests/fixtures/platform-range-8.3.20-8.5.v8fb` | combined, только для тестов | `14fdc2b5…` | 2284379 |
-
-Релиз публикуется по тегу `vX.Y.Z`: обновите `version` в `Cargo.toml` и заголовок
-`[X.Y.Z]` в `.github/release-body.md`, убедитесь, что `bundles.json` и
-`profiles/*.v8fb` актуальны, и отправьте тег. Workflow соберёт бинарники для семи
-платформ (`.github/platforms.json`), приложит `bundles.json` и профили с `.sha256`,
-проверит полный набор и опубликует GitHub Release с аттестациями.
-
-Подробности о генерации данных, устройстве `.v8fb`/overlays, тестах и
-подготовке релиза — в [docs/development.md](docs/development.md).
+- `src/main.rs` — CLI; `src/build_api.rs` — общая логика CLI и MCP;
+- `src/mcp.rs` — stdio MCP-сервер; `src/auto_bundle.rs` — авто-режим, кэш и
+  загрузка бандлов; `src/bundle.rs` — `.v8fb` v2 (per-section deflate,
+  shared-секции, чтение v1);
+- `src/form.rs`, `src/epf.rs`, `src/container.rs`, `src/xml.rs`,
+  `src/brace.rs` — сборка форм, контейнер EPF/ERF, XML и скобочный формат;
+- `src/bin/` — `bundle-build`, `gen-data`, `oracle-schema`,
+  `extract-platform-model`;
+- `data/` — сгенерированные данные; `tools/` — XDTO-каталоги и схемы;
+  `profiles/` — релизные `.v8fb`; `tests/` — тесты и фикстуры;
+  `npm/` — npm-обёртка; `.github/` — CI и релизные скрипты.

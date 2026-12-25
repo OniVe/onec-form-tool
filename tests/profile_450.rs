@@ -149,7 +149,7 @@ fn range_bundle_resolves_8320_8323_8327_and_applies_overlay() {
     let bundle = CompiledBundle::load_file(release("platform-range-8.3.20-8.3.27.v8fb"))
         .expect("диапазонный .v8fb должен загружаться");
     assert_eq!(bundle.platform_range(), ">=8.3.20,<8.3.28");
-    assert_eq!(bundle.profiles().len(), 3);
+    assert_eq!(bundle.profiles().unwrap().len(), 3);
     assert_eq!(bundle.overlay_count(), 2);
 
     let p20 = bundle
@@ -330,7 +330,7 @@ fn builds_450_overlay_27_equivalent_to_platform_8327_golden() {
 fn bundle_build_range_cli_accepts_data_and_matches_fixture() {
     // Дополнительная проверка, что публичный компилятор и фикстура согласованы.
     let bundle = CompiledBundle::load_file(release("platform-range-8.3.20-8.3.27.v8fb")).unwrap();
-    assert_eq!(bundle.section_count(), 34);
+    assert_eq!(bundle.section_count(), 21);
     let bytes = std::fs::read(release("platform-range-8.3.20-8.3.27.v8fb")).unwrap();
     let decoded = CompiledBundle::from_bytes(&bytes).unwrap();
     assert_eq!(decoded.to_bytes().unwrap(), bytes);

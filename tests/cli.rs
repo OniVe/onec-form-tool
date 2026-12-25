@@ -106,6 +106,8 @@ fn onec_form_tool_help_exits_zero_and_usage_errors_exit_two() {
         assert!(help.contains("--cache-dir"), "{help}");
         assert!(help.contains("--offline"), "{help}");
         assert!(help.contains("--refresh"), "{help}");
+        assert!(help.contains("2.21"), "{help}");
+        assert!(help.contains("8.5.1"), "{help}");
         assert!(help.contains("ONEC_FORM_BUNDLE"), "{help}");
         assert!(help.contains("EPF_TOOL_BUNDLE"), "{help}");
         assert!(
@@ -647,6 +649,8 @@ fn manual_platform_mode_selects_profile_and_never_uses_network() {
     let range = range.to_str().unwrap();
     let bundle_85 = release("platform-8.5.4.v8fb");
     let bundle_85 = bundle_85.to_str().unwrap();
+    let bundle_851 = release("platform-8.5.1.v8fb");
+    let bundle_851 = bundle_851.to_str().unwrap();
 
     // Ручной --platform: профиль определяется диапазоном бандла.
     for (version, expected_code) in [("8.3.20", "{80320,0}"), ("8.3.23", "{80323,0}")] {
@@ -692,6 +696,63 @@ fn manual_platform_mode_selects_profile_and_never_uses_network() {
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
     assert_eq!(epf_version_code(&out_854), "{80504,0}");
+
+    let out_851 = dir.join("platform-851.epf");
+    let out = onec_form_tool(
+        &[
+            "build",
+            source,
+            "--bundle",
+            bundle_851,
+            "--platform",
+            "8.5.1.1664",
+            "-o",
+            out_851.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
+    assert_eq!(epf_version_code(&out_851), "{80501,0}");
+
+    let out_851_sel = dir.join("platform-851-selectors.epf");
+    let out = onec_form_tool(
+        &[
+            "build",
+            source,
+            "--bundle",
+            bundle_851,
+            "--platform",
+            "8.5.1",
+            "--format",
+            "4/59",
+            "--xml",
+            "2.21",
+            "--compat",
+            "8.5.1",
+            "-o",
+            out_851_sel.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr_text(&out));
+    assert_eq!(epf_version_code(&out_851_sel), "{80501,0}");
+
+    let out_851_reject = dir.join("platform-851-reject.epf");
+    let out = onec_form_tool(
+        &[
+            "build",
+            source,
+            "--bundle",
+            bundle_851,
+            "--platform",
+            "8.5.4",
+            "-o",
+            out_851_reject.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr_text(&out).contains("нет профиля"));
 
     let simple_bundle = fixture("platform-8.3.20.v8fb");
     let simple_bundle = simple_bundle.to_str().unwrap();
@@ -1069,7 +1130,9 @@ fn bundle_build_help_exits_zero_and_usage_errors_exit_two() {
     for arg in ["--help", "-h", "help"] {
         let out = bundle_build(&[arg]);
         assert_eq!(out.status.code(), Some(0), "{arg}");
-        assert!(stderr_text(&out).contains("Использование"));
+        let help = stderr_text(&out);
+        assert!(help.contains("Использование"), "{help}");
+        assert!(help.contains("--only-851"), "{help}");
     }
     let out = bundle_build(&["--unknown"]);
     assert_eq!(out.status.code(), Some(2));
@@ -1113,7 +1176,7 @@ fn bundle_build_is_deterministic_atomic_and_cleans_temp_on_errors() {
         "фикстура должна совпадать со сборкой"
     );
     let loaded = onec_form_tool::bundle::CompiledBundle::load_file(&out_a).unwrap();
-    assert_eq!(loaded.profiles().len(), 1);
+    assert_eq!(loaded.profiles().unwrap().len(), 1);
 
     // Ошибка не портит существующий выход и не оставляет временных файлов.
     let existing = dir.join("existing.v8fb");

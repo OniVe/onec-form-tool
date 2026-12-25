@@ -1,4 +1,4 @@
-//! Скомпилированный бинарный бандл платформы `.v8fb` (формат v1).
+//! Скомпилированный бинарный бандл платформы `.v8fb` (формат v2, чтение v1/v2).
 //!
 //! Бандл содержит один или несколько профилей платформы (например,
 //! `8.3.20` / форма `4/49`), предкомпилированные шаблоны в виде AST `Node`
@@ -11,25 +11,44 @@
 //! - заголовок (46 байт): `V8FB`, версия формата, длина manifest, длина
 //!   payload, SHA-256 payload;
 //! - manifest: метаданные бандла/профилей/overlays и таблица секций
-//!   (владелец, имя, смещение, длина, SHA-256), в конце SHA-256 manifest;
-//! - payload: последовательность бинарных секций.
+//!   (владелец, имя, смещение, длина, SHA-256; в v2 также encoding и
+//!   raw_len), в конце SHA-256 manifest;
+//! - payload: последовательность бинарных секций (в v2 каждая секция
+//!   независимо сжата raw-deflate либо хранится как есть; SHA-256 секции
+//!   считается по сохранённым байтам payload).
 //!
 //! Компилятор (`compile_bundle_from_data`) читает исходные `data/*` и
 //! используется утилитой `bundle-build`; рантайм-загрузчик (`from_bytes`,
 //! `load_file`) работает только с бинарным форматом.
 
 use crate::brace::{self, Node};
+use flate2::Compression;
+use flate2::read::DeflateDecoder;
+use flate2::write::DeflateEncoder;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 pub const MAGIC: [u8; 4] = *b"V8FB";
-pub const FORMAT_VERSION: u16 = 1;
-pub const MANIFEST_VERSION: u16 = 1;
+/// Текущая (записываемая) версия формата `.v8fb`.
+pub const FORMAT_VERSION: u16 = 2;
+/// Версия формата v1 (только чтение; `to_bytes` сохранённого v1 остаётся v1).
+pub const FORMAT_VERSION_V1: u16 = 1;
+pub const MANIFEST_VERSION: u16 = 2;
+pub const MANIFEST_VERSION_V1: u16 = 1;
 pub const HEADER_LEN: usize = 4 + 2 + 4 + 4 + 32;
+/// Предел распакованного размера одной секции (защита от zip-bomb).
+pub const MAX_SECTION_RAW_LEN: usize = 64 * 1024 * 1024;
+/// Агрегатный предел суммы `raw_len` всех секций manifest (защита от
+/// zip-bomb: 10 секций по 64 MiB дают пик ~640 MiB из файла ~0.65 МБ).
+pub const MAX_TOTAL_RAW_LEN: usize = 64 * 1024 * 1024;
+const SECTION_ENCODING_RAW: u8 = 0;
+const SECTION_ENCODING_DEFLATE: u8 = 1;
 const MAX_NODE_DEPTH: usize = 512;
 /// Верхняя граница предварительного резервирования по count из входа:
 /// count непроверен, поэтому реальная память растёт только по мере разбора
@@ -46,6 +65,8 @@ const SECTION_STD_PICTURES: &str = "std_pictures";
 const SECTION_STD_COMMANDS: &str = "std_commands";
 const SECTION_ATTRS_SETTINGS: &str = "attrs_settings";
 const SECTION_LAYOUT: &str = "profile_layout";
+/// Зарезервированный владелец shared-секций в manifest v2: пустая строка.
+const SHARED_OWNER: &str = "";
 
 const REQUIRED_SECTIONS: &[&str] = &[
     SECTION_TEMPLATES,
@@ -179,9 +200,9 @@ impl FormLayoutCodec {
                         layout.platform_version
                     )
                 })?;
-                if platform_code < 80504 {
+                if platform_code < 80501 {
                     return Err(format!(
-                        "V8FB: раскладка формы 4/59 требует платформу >= 8.5.4 (получено '{}')",
+                        "V8FB: раскладка формы 4/59 требует платформу >= 8.5.1 (получено '{}')",
                         layout.platform_version
                     ));
                 }
@@ -586,6 +607,35 @@ fn validate_xml_schema(xml: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Ожидаемая XML-схема для известного кода версии платформы (таблица
+/// поддерживаемых пар platform <-> xml_schema). Для неизвестных кодов
+/// конкретная пара не задана — принимается любая каноническая схема.
+fn expected_xml_schema_for_platform_code(code: &str) -> Option<&'static str> {
+    match code {
+        "80320" => Some("2.13"),
+        "80321" => Some("2.14"),
+        "80322" => Some("2.15"),
+        "80323" => Some("2.16"),
+        "80327" => Some("2.20"),
+        "80501" => Some("2.21"),
+        "80504" => Some("2.22"),
+        _ => None,
+    }
+}
+
+/// Fail-closed проверка пары platform <-> xml_schema для известных платформ.
+fn validate_platform_xml_pair(platform: &str, xml_schema: &str, what: &str) -> Result<(), String> {
+    let code = platform_version_code(platform)?;
+    if let Some(expected) = expected_xml_schema_for_platform_code(&code)
+        && xml_schema != expected
+    {
+        return Err(format!(
+            "V8FB: {what}: рассогласование platform '{platform}' и xml_schema '{xml_schema}' (ожидалось '{expected}')"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_compat(compat: &[String], what: &str) -> Result<(), String> {
     if compat.is_empty() {
         return Err(format!(
@@ -714,6 +764,11 @@ impl PlatformProfile {
             ));
         }
         validate_xml_schema(&self.xml_schema)?;
+        validate_platform_xml_pair(
+            &self.platform,
+            &self.xml_schema,
+            &format!("профиль '{}'", self.id),
+        )?;
         validate_compat(&self.compat, &format!("профиль '{}'", self.id))?;
         validate_platform_range(
             &self.platform_range,
@@ -878,24 +933,248 @@ impl ProfileSelector {
     }
 }
 
-/// Загруженный `.v8fb` бандл: один или несколько resolved-профилей.
+/// Слот ленивого декодирования: базовый профиль и overlay-варианты по маске.
 #[derive(Debug, Clone)]
+struct ProfileSlot {
+    base: OnceLock<Result<PlatformProfile, String>>,
+    variants: Vec<OnceLock<Result<PlatformProfile, String>>>,
+}
+
+impl ProfileSlot {
+    fn new(n_overlays: usize) -> Self {
+        Self {
+            base: OnceLock::new(),
+            variants: (0..(1usize << n_overlays))
+                .map(|_| OnceLock::new())
+                .collect(),
+        }
+    }
+}
+
+/// Эффективные метаданные варианта профиля (база или база+overlay).
+struct VariantMeta<'a> {
+    platform: &'a str,
+    platform_range: &'a str,
+    format: &'a str,
+    xml_schema: &'a str,
+    compat: &'a [String],
+}
+
+fn variant_meta<'a>(
+    entry: &'a ManifestProfile,
+    last_overlay: Option<&'a ManifestOverlay>,
+) -> VariantMeta<'a> {
+    match last_overlay {
+        Some(o) => VariantMeta {
+            platform: &o.platform,
+            platform_range: &o.platform_range,
+            format: &o.format,
+            xml_schema: &o.xml_schema,
+            compat: &o.compat,
+        },
+        None => VariantMeta {
+            platform: &entry.platform,
+            platform_range: &entry.platform_range,
+            format: &entry.format,
+            xml_schema: &entry.xml_schema,
+            compat: &entry.compat,
+        },
+    }
+}
+
+fn effective_variant_id(entry: &ManifestProfile, active_ids: &[String]) -> String {
+    if active_ids.is_empty() {
+        entry.id.clone()
+    } else {
+        format!("{}+{}", entry.id, active_ids.join("+"))
+    }
+}
+
+/// Активные overlay для маски в порядке объявления профиля и метаданные
+/// последнего активного overlay (как при строгой сборке варианта).
+fn active_variant_overlay<'a>(
+    entry: &ManifestProfile,
+    overlays: &'a [ManifestOverlay],
+    mask: u32,
+) -> Result<(Vec<String>, Option<&'a ManifestOverlay>), String> {
+    let mut active_ids = Vec::new();
+    let mut last = None;
+    for (bit, overlay_id) in entry.overlays.iter().enumerate() {
+        if mask & (1u32 << bit) == 0 {
+            continue;
+        }
+        active_ids.push(overlay_id.clone());
+        let overlay = overlays
+            .iter()
+            .find(|o| &o.id == overlay_id)
+            .ok_or_else(|| format!("V8FB: overlay '{overlay_id}' не найден в manifest"))?;
+        last = Some(overlay);
+    }
+    Ok((active_ids, last))
+}
+
+fn decode_templates_section(data: &[u8]) -> Result<HashMap<String, Node>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_templates(&mut r)?;
+    r.finish("templates")?;
+    Ok(value)
+}
+
+fn decode_item_meta_section(data: &[u8]) -> Result<HashMap<String, ItemMeta>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_item_meta(&mut r)?;
+    r.finish("item_meta")?;
+    Ok(value)
+}
+
+fn decode_contexts_section(
+    data: &[u8],
+) -> Result<HashMap<String, HashMap<String, PropSpec>>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_contexts(&mut r)?;
+    r.finish("contexts")?;
+    Ok(value)
+}
+
+fn decode_oracle_props_section(
+    data: &[u8],
+) -> Result<HashMap<String, HashMap<String, OracleProp>>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_oracle_props(&mut r)?;
+    r.finish("oracle_props")?;
+    Ok(value)
+}
+
+fn decode_color_maps_section(data: &[u8]) -> Result<HashMap<String, HashMap<String, i64>>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_color_maps(&mut r)?;
+    r.finish("color_maps")?;
+    Ok(value)
+}
+
+fn decode_string_map_section(data: &[u8], what: &str) -> Result<HashMap<String, String>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_string_map(&mut r)?;
+    r.finish(what)?;
+    Ok(value)
+}
+
+fn decode_nested_string_map_section(
+    data: &[u8],
+) -> Result<HashMap<String, HashMap<String, String>>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_nested_string_map(&mut r)?;
+    r.finish("std_commands")?;
+    Ok(value)
+}
+
+fn decode_attrs_settings_section(data: &[u8]) -> Result<Node, String> {
+    let mut r = Reader::new(data);
+    let value = read_node(&mut r, 0)?;
+    r.finish("attrs_settings")?;
+    Ok(value)
+}
+
+fn decode_layout_section(data: &[u8]) -> Result<ProfileFormat, String> {
+    let mut r = Reader::new(data);
+    let value = decode_layout(&mut r)?;
+    r.finish("profile_layout")?;
+    Ok(value)
+}
+
+fn decode_profile_from_sections(
+    entry: &ManifestProfile,
+    sections: &HashMap<&str, Cow<'_, [u8]>>,
+) -> Result<PlatformProfile, String> {
+    for required in REQUIRED_SECTIONS {
+        if !sections.contains_key(*required) {
+            return Err(format!(
+                "V8FB: у профиля '{}' нет секции '{required}'",
+                entry.id
+            ));
+        }
+    }
+    let get = |name: &str| -> Result<&[u8], String> {
+        sections
+            .get(name)
+            .map(|data| data.as_ref())
+            .ok_or_else(|| format!("V8FB: у профиля '{}' нет секции '{name}'", entry.id))
+    };
+    let templates = decode_templates_section(get(SECTION_TEMPLATES)?)?;
+    let item_meta = decode_item_meta_section(get(SECTION_ITEM_META)?)?;
+    let contexts = decode_contexts_section(get(SECTION_CONTEXTS)?)?;
+    let oracle_props = decode_oracle_props_section(get(SECTION_ORACLE_PROPS)?)?;
+    let color_maps = decode_color_maps_section(get(SECTION_COLOR_MAPS)?)?;
+    let events = decode_string_map_section(get(SECTION_EVENTS)?, "events")?;
+    let std_pictures = decode_string_map_section(get(SECTION_STD_PICTURES)?, "std_pictures")?;
+    let std_commands = decode_nested_string_map_section(get(SECTION_STD_COMMANDS)?)?;
+    let attrs_settings = decode_attrs_settings_section(get(SECTION_ATTRS_SETTINGS)?)?;
+    let layout = decode_layout_section(get(SECTION_LAYOUT)?)?;
+    Ok(PlatformProfile {
+        id: entry.id.clone(),
+        platform: entry.platform.clone(),
+        platform_range: entry.platform_range.clone(),
+        format: entry.format.clone(),
+        xml_schema: entry.xml_schema.clone(),
+        compat: entry.compat.clone(),
+        overlays: Vec::new(),
+        layout,
+        templates,
+        item_meta,
+        oracle_props,
+        color_maps,
+        contexts,
+        events,
+        std_pictures,
+        std_commands,
+        attrs_settings,
+    })
+}
+
+/// Загруженный `.v8fb` бандл: метаданные manifest проверены при загрузке,
+/// профили и overlay-варианты декодируются лениво при выборе селектором.
+#[derive(Clone)]
 pub struct CompiledBundle {
     bundle_id: String,
     platform_range: String,
-    profiles: Vec<PlatformProfile>,
-    variants: Vec<Vec<(Vec<String>, PlatformProfile)>>,
+    format_version: u16,
+    slots: Vec<ProfileSlot>,
     payload_sha256: [u8; 32],
     overlay_count: usize,
     section_count: usize,
     manifest_profiles: Vec<ManifestProfile>,
     manifest_overlays: Vec<ManifestOverlay>,
     manifest_sections: Vec<ManifestSection>,
-    raw_payload: Vec<u8>,
+    raw_payload: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for CompiledBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledBundle")
+            .field("bundle_id", &self.bundle_id)
+            .field("platform_range", &self.platform_range)
+            .field("format_version", &self.format_version)
+            .field("profiles", &self.manifest_profiles.len())
+            .field("overlays", &self.overlay_count)
+            .field("sections", &self.section_count)
+            .field("payload_sha256", &hex(&self.payload_sha256))
+            .finish_non_exhaustive()
+    }
 }
 
 impl CompiledBundle {
+    /// Строгая загрузка: проверяет структуру и полностью декодирует/валидирует
+    /// все базовые профили и все overlay-варианты.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let bundle = Self::from_bytes_lazy(bytes)?;
+        bundle.validate_all()?;
+        Ok(bundle)
+    }
+
+    /// Ленивая загрузка: проверяет заголовок, manifest, SHA-256 и секции
+    /// (fail-closed), но декодирует только выбранный селектором вариант при
+    /// `resolve`; `validate_all` выполняет полную проверку.
+    pub fn from_bytes_lazy(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < HEADER_LEN {
             return Err(format!(
                 "V8FB: файл короче заголовка ({}, нужно минимум {HEADER_LEN})",
@@ -906,9 +1185,9 @@ impl CompiledBundle {
             return Err("V8FB: неверный magic (ожидался V8FB — файл формата .v8fb)".into());
         }
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != FORMAT_VERSION {
+        if version != FORMAT_VERSION && version != FORMAT_VERSION_V1 {
             return Err(format!(
-                "V8FB: неподдерживаемая версия формата {version} (ожидалась {FORMAT_VERSION})"
+                "V8FB: неподдерживаемая версия формата {version} (поддерживаются {FORMAT_VERSION_V1} и {FORMAT_VERSION})"
             ));
         }
         let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().expect("4 байта")) as usize;
@@ -937,7 +1216,7 @@ impl CompiledBundle {
         if hash32(manifest_body).as_slice() != manifest_checksum {
             return Err("V8FB: SHA-256 manifest не совпадает".into());
         }
-        let manifest = decode_manifest(manifest_body)?;
+        let manifest = decode_manifest(manifest_body, version)?;
 
         if manifest.bundle_id.trim().is_empty() {
             return Err("V8FB: пустой bundle_id в manifest".into());
@@ -954,7 +1233,7 @@ impl CompiledBundle {
         let mut profile_ids: HashMap<&str, &ManifestProfile> = HashMap::new();
         let mut profile_ranges: HashMap<&str, PlatformRange> = HashMap::new();
         for p in &manifest.profiles {
-            if p.id.is_empty() {
+            if p.id.trim().is_empty() {
                 return Err("V8FB: пустой profile_id в manifest".into());
             }
             if profile_ids.insert(p.id.as_str(), p).is_some() {
@@ -965,7 +1244,7 @@ impl CompiledBundle {
         }
         let mut overlay_ids: HashMap<&str, &ManifestOverlay> = HashMap::new();
         for o in &manifest.overlays {
-            if o.id.is_empty() {
+            if o.id.trim().is_empty() {
                 return Err("V8FB: пустой overlay_id в manifest".into());
             }
             if profile_ids.contains_key(o.id.as_str()) {
@@ -1023,7 +1302,17 @@ impl CompiledBundle {
         let mut overlay_section_counts: HashMap<&str, usize> = HashMap::new();
         for section in &manifest.sections {
             let owner = section.owner.as_str();
-            if !profile_ids.contains_key(owner) && !overlay_ids.contains_key(owner) {
+            let is_shared = owner.is_empty();
+            if is_shared {
+                // owner="" зарезервирован под shared-секции только в v2;
+                // в v1 пустой владелец запрещён.
+                if version != FORMAT_VERSION {
+                    return Err(format!(
+                        "V8FB: секция '{}': owner=\"\" (shared) недопустим в формате v1",
+                        section.name
+                    ));
+                }
+            } else if !profile_ids.contains_key(owner) && !overlay_ids.contains_key(owner) {
                 return Err(format!(
                     "V8FB: секция '{}' ссылается на неизвестного владельца '{}'",
                     section.name, section.owner
@@ -1062,6 +1351,12 @@ impl CompiledBundle {
                 .insert((owner, section.name.as_str()), data)
                 .is_some()
             {
+                if is_shared {
+                    return Err(format!(
+                        "V8FB: дублирующаяся shared-секция '{}' (owner=\"\")",
+                        section.name
+                    ));
+                }
                 return Err(format!(
                     "V8FB: дублирующаяся секция {}:{}",
                     section.owner, section.name
@@ -1093,120 +1388,17 @@ impl CompiledBundle {
             }
         }
 
-        let decode_profile = |entry: &ManifestProfile,
-                              merged: &HashMap<String, &[u8]>|
-         -> Result<PlatformProfile, String> {
+        for entry in &manifest.profiles {
             for required in REQUIRED_SECTIONS {
-                if !merged.contains_key(*required) {
+                let has_owner_section = section_data.contains_key(&(entry.id.as_str(), *required));
+                let has_shared_section = section_data.contains_key(&(SHARED_OWNER, *required));
+                if !has_owner_section && !has_shared_section {
                     return Err(format!(
                         "V8FB: у профиля '{}' нет секции '{required}'",
                         entry.id
                     ));
                 }
             }
-            let get = |name: &str| -> Result<&[u8], String> {
-                merged
-                    .get(name)
-                    .copied()
-                    .ok_or_else(|| format!("V8FB: у профиля '{}' нет секции '{name}'", entry.id))
-            };
-            let templates = {
-                let mut r = Reader::new(get(SECTION_TEMPLATES)?);
-                let value = decode_templates(&mut r)?;
-                r.finish("templates")?;
-                value
-            };
-            let item_meta = {
-                let mut r = Reader::new(get(SECTION_ITEM_META)?);
-                let value = decode_item_meta(&mut r)?;
-                r.finish("item_meta")?;
-                value
-            };
-            let contexts = {
-                let mut r = Reader::new(get(SECTION_CONTEXTS)?);
-                let value = decode_contexts(&mut r)?;
-                r.finish("contexts")?;
-                value
-            };
-            let oracle_props = {
-                let mut r = Reader::new(get(SECTION_ORACLE_PROPS)?);
-                let value = decode_oracle_props(&mut r)?;
-                r.finish("oracle_props")?;
-                value
-            };
-            let color_maps = {
-                let mut r = Reader::new(get(SECTION_COLOR_MAPS)?);
-                let value = decode_color_maps(&mut r)?;
-                r.finish("color_maps")?;
-                value
-            };
-            let events = {
-                let mut r = Reader::new(get(SECTION_EVENTS)?);
-                let value = decode_string_map(&mut r)?;
-                r.finish("events")?;
-                value
-            };
-            let std_pictures = {
-                let mut r = Reader::new(get(SECTION_STD_PICTURES)?);
-                let value = decode_string_map(&mut r)?;
-                r.finish("std_pictures")?;
-                value
-            };
-            let std_commands = {
-                let mut r = Reader::new(get(SECTION_STD_COMMANDS)?);
-                let value = decode_nested_string_map(&mut r)?;
-                r.finish("std_commands")?;
-                value
-            };
-            let attrs_settings = {
-                let mut r = Reader::new(get(SECTION_ATTRS_SETTINGS)?);
-                let value = read_node(&mut r, 0)?;
-                r.finish("attrs_settings")?;
-                value
-            };
-            let layout = {
-                let mut r = Reader::new(get(SECTION_LAYOUT)?);
-                let value = decode_layout(&mut r)?;
-                r.finish("profile_layout")?;
-                value
-            };
-            Ok(PlatformProfile {
-                id: entry.id.clone(),
-                platform: entry.platform.clone(),
-                platform_range: entry.platform_range.clone(),
-                format: entry.format.clone(),
-                xml_schema: entry.xml_schema.clone(),
-                compat: entry.compat.clone(),
-                overlays: Vec::new(),
-                layout,
-                templates,
-                item_meta,
-                oracle_props,
-                color_maps,
-                contexts,
-                events,
-                std_pictures,
-                std_commands,
-                attrs_settings,
-            })
-        };
-
-        let mut profiles = Vec::with_capacity(manifest.profiles.len());
-        let mut variants: Vec<Vec<(Vec<String>, PlatformProfile)>> =
-            Vec::with_capacity(manifest.profiles.len());
-        for entry in &manifest.profiles {
-            let mut base: HashMap<String, &[u8]> = HashMap::new();
-            for &(owner, name) in section_data.keys() {
-                if owner == entry.id {
-                    base.insert(name.to_string(), section_data[&(owner, name)]);
-                }
-            }
-            let base_profile = decode_profile(entry, &base)?;
-            base_profile
-                .validate()
-                .map_err(|e| format!("{e} (профиль '{}')", entry.id))?;
-            profiles.push(base_profile);
-
             let n_overlays = entry.overlays.len();
             if n_overlays > 8 {
                 return Err(format!(
@@ -1214,86 +1406,27 @@ impl CompiledBundle {
                     entry.id
                 ));
             }
-            let mut profile_variants = Vec::new();
-            for mask in 0u32..(1u32 << n_overlays) {
-                let mut active_ids: Vec<String> = Vec::new();
-                let mut merged = base.clone();
-                for (i, overlay_id) in entry.overlays.iter().enumerate() {
-                    if mask & (1u32 << i) == 0 {
-                        continue;
-                    }
-                    active_ids.push(overlay_id.clone());
-                    for &(owner, name) in section_data.keys() {
-                        if owner == overlay_id.as_str() {
-                            merged.insert(name.to_string(), section_data[&(owner, name)]);
-                        }
-                    }
-                }
-                let mut effective = entry.clone();
-                effective.id = if active_ids.is_empty() {
-                    entry.id.clone()
-                } else {
-                    format!("{}+{}", entry.id, active_ids.join("+"))
-                };
-                let mut overlay_meta = None;
-                if let Some(last_id) = active_ids.last() {
-                    let o = manifest
-                        .overlays
-                        .iter()
-                        .find(|o| o.id == *last_id)
-                        .ok_or_else(|| format!("V8FB: overlay '{last_id}' не найден в manifest"))?;
-                    effective.platform = o.platform.clone();
-                    effective.platform_range = o.platform_range.clone();
-                    effective.format = o.format.clone();
-                    effective.xml_schema = o.xml_schema.clone();
-                    effective.compat = o.compat.clone();
-                    overlay_meta = Some(o.clone());
-                }
-                let mut profile = decode_profile(&effective, &merged)?;
-                profile.overlays = active_ids.clone();
-                if let Some(o) = &overlay_meta {
-                    profile.platform = o.platform.clone();
-                    profile.platform_range = o.platform_range.clone();
-                    profile.format = o.format.clone();
-                    profile.xml_schema = o.xml_schema.clone();
-                    profile.compat = o.compat.clone();
-                    let code = platform_version_code(&o.platform)?;
-                    profile.layout.platform_version = code;
-                    let parts: Vec<&str> = o.platform.split('.').collect();
-                    profile.layout.platform_version_patch = if parts.len() == 4 {
-                        parts[3].to_string()
-                    } else {
-                        "0".to_string()
-                    };
-                }
-                profile.validate().map_err(|e| {
-                    format!("{e} (профиль '{}', overlay {:?})", entry.id, active_ids)
-                })?;
-                if !active_ids.is_empty() {
-                    let base_ref = profiles.last().expect("базовый профиль уже добавлен");
-                    validate_overlay_monotonic(base_ref, &profile).map_err(|e| {
-                        format!("{e} (профиль '{}', overlay {:?})", entry.id, active_ids)
-                    })?;
-                }
-                profile_variants.push((active_ids, profile));
-            }
-            variants.push(profile_variants);
         }
 
+        let slots = manifest
+            .profiles
+            .iter()
+            .map(|entry| ProfileSlot::new(entry.overlays.len()))
+            .collect();
         let overlay_count = manifest.overlays.len();
         let section_count = manifest.sections.len();
         Ok(Self {
             bundle_id: manifest.bundle_id,
             platform_range: manifest.platform_range,
-            profiles,
-            variants,
+            format_version: version,
+            slots,
             payload_sha256,
             overlay_count,
             section_count,
             manifest_profiles: manifest.profiles,
             manifest_overlays: manifest.overlays,
             manifest_sections: manifest.sections,
-            raw_payload: payload.to_vec(),
+            raw_payload: Arc::from(payload),
         })
     }
 
@@ -1307,13 +1440,22 @@ impl CompiledBundle {
         Self::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Ленивая загрузка файла: структурные проверки выполняются сразу,
+    /// декодирование профиля — при `resolve`/`validate_all`.
+    pub fn load_file_lazy(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::load_file_limited_lazy(path.as_ref(), crate::auto_bundle::BUNDLE_MAX_BYTES)
+    }
+
+    fn load_file_limited_lazy(path: &Path, limit: u64) -> Result<Self, String> {
+        let bytes = crate::auto_bundle::read_file_limited(path, limit)?;
+        Self::from_bytes_lazy(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         if self.manifest_profiles.is_empty() {
             return Err("V8FB: нельзя собрать бандл без профилей".into());
         }
-        for profile in &self.profiles {
-            profile.validate()?;
-        }
+        self.validate_all()?;
         let manifest = Manifest {
             bundle_id: self.bundle_id.clone(),
             platform_range: self.platform_range.clone(),
@@ -1321,7 +1463,13 @@ impl CompiledBundle {
             overlays: self.manifest_overlays.clone(),
             sections: self.manifest_sections.clone(),
         };
-        assemble_bundle(&manifest, &self.raw_payload)
+        match self.format_version {
+            FORMAT_VERSION => assemble_bundle(&manifest, &self.raw_payload[..]),
+            FORMAT_VERSION_V1 => assemble_bundle_v1(&manifest, &self.raw_payload[..]),
+            other => Err(format!(
+                "V8FB: неподдерживаемая версия формата {other} для to_bytes"
+            )),
+        }
     }
 
     pub fn bundle_id(&self) -> &str {
@@ -1332,16 +1480,37 @@ impl CompiledBundle {
         &self.platform_range
     }
 
-    pub fn profiles(&self) -> &[PlatformProfile] {
-        &self.profiles
+    /// Число базовых профилей в manifest.
+    pub fn profile_count(&self) -> usize {
+        self.manifest_profiles.len()
+    }
+
+    /// Число resolved-вариантов (база и комбинации `база+overlay`).
+    pub fn resolved_variant_count(&self) -> usize {
+        self.manifest_profiles
+            .iter()
+            .map(|entry| 1usize << entry.overlays.len())
+            .sum()
+    }
+
+    /// Все базовые профили (декодирует и валидирует их при необходимости).
+    pub fn profiles(&self) -> Result<Vec<&PlatformProfile>, String> {
+        (0..self.manifest_profiles.len())
+            .map(|idx| self.base_profile(idx))
+            .collect()
     }
 
     /// Все resolved-варианты профилей (база и комбинации `база+overlay`)
     /// в порядке объявления профилей и масок overlay.
-    pub fn resolved_variants(&self) -> impl Iterator<Item = &PlatformProfile> {
-        self.variants
-            .iter()
-            .flat_map(|variants| variants.iter().map(|(_, profile)| profile))
+    pub fn resolved_variants(&self) -> Result<Vec<&PlatformProfile>, String> {
+        let mut out = Vec::with_capacity(self.resolved_variant_count());
+        for idx in 0..self.manifest_profiles.len() {
+            let variants = self.slots[idx].variants.len();
+            for mask in 0..variants {
+                out.push(self.variant_profile(idx, mask as u32)?);
+            }
+        }
+        Ok(out)
     }
 
     pub fn payload_sha256(&self) -> [u8; 32] {
@@ -1371,9 +1540,6 @@ impl CompiledBundle {
     /// Полностью пустой селектор (`resolve_default`) для совместимости
     /// применяет все объявленные overlay профиля.
     pub fn resolve(&self, selector: &ProfileSelector) -> Result<&PlatformProfile, String> {
-        for profile in &self.profiles {
-            profile.validate()?;
-        }
         let platform_version = selector
             .platform
             .as_ref()
@@ -1400,29 +1566,21 @@ impl CompiledBundle {
         }
         let has_effective_fields =
             selector.format.is_some() || selector.xml_schema.is_some() || selector.compat.is_some();
-        let mut matched: Vec<&PlatformProfile> = Vec::new();
-        for (idx, profile) in self.profiles.iter().enumerate() {
-            let declared = self
-                .manifest_profiles
-                .get(idx)
-                .map(|p| p.overlays.as_slice())
-                .unwrap_or(&[]);
-            let variants = match self.variants.get(idx) {
-                Some(vars) => vars,
-                None => continue,
-            };
+        let mut matched: Vec<(usize, u32)> = Vec::new();
+        for (idx, entry) in self.manifest_profiles.iter().enumerate() {
             if selector.platform.is_some() {
                 let Some(version) = &platform_version else {
                     continue;
                 };
-                let Ok(base_range) = PlatformRange::parse(&profile.platform_range) else {
+                let Ok(base_range) = PlatformRange::parse(&entry.platform_range) else {
                     continue;
                 };
                 if !base_range.contains(version) {
                     continue;
                 }
-                let mut active_ids: Vec<String> = Vec::new();
-                for overlay_id in declared {
+                let mut mask = 0u32;
+                let mut last_overlay = None;
+                for (bit, overlay_id) in entry.overlays.iter().enumerate() {
                     let Some(o) = self.manifest_overlays.iter().find(|o| &o.id == overlay_id)
                     else {
                         continue;
@@ -1430,88 +1588,306 @@ impl CompiledBundle {
                     if let Ok(range) = PlatformRange::parse(&o.platform_range)
                         && range.contains(version)
                     {
-                        active_ids.push(overlay_id.clone());
+                        mask |= 1u32 << bit;
+                        last_overlay = Some(o);
                     }
                 }
-                if let Some((_, variant)) = variants.iter().find(|(ids, _)| ids == &active_ids)
-                    && selector.matches_effective(
-                        &variant.format,
-                        &variant.xml_schema,
-                        &variant.compat,
-                    )
-                {
-                    matched.push(variant);
+                let meta = variant_meta(entry, last_overlay);
+                if selector.matches_effective(meta.format, meta.xml_schema, meta.compat) {
+                    matched.push((idx, mask));
                 }
             } else if !has_effective_fields {
                 // resolve_default без полей селектора: совместимое поведение —
                 // применить все объявленные overlay профиля.
-                let all_ids: Vec<String> = declared.to_vec();
-                if let Some((_, variant)) = variants.iter().find(|(ids, _)| ids == &all_ids) {
-                    matched.push(variant);
-                }
+                let mask = (1u32 << entry.overlays.len()) - 1;
+                matched.push((idx, mask));
             } else {
-                for (_, variant) in variants {
-                    if selector.matches_effective(
-                        &variant.format,
-                        &variant.xml_schema,
-                        &variant.compat,
-                    ) {
-                        matched.push(variant);
+                for mask in 0..(1u32 << entry.overlays.len()) {
+                    let (_, last_overlay) =
+                        active_variant_overlay(entry, &self.manifest_overlays, mask)?;
+                    let meta = variant_meta(entry, last_overlay);
+                    if selector.matches_effective(meta.format, meta.xml_schema, meta.compat) {
+                        matched.push((idx, mask));
                     }
                 }
             }
         }
-        match matched.as_slice() {
-            [profile] => Ok(*profile),
-            [] => {
-                let mut available = Vec::new();
-                for vars in &self.variants {
-                    for (ids, p) in vars {
-                        let active = if ids.is_empty() {
-                            String::new()
-                        } else {
-                            format!(", active_overlays={ids:?}")
-                        };
-                        available.push(format!(
-                            "{} (platform={}, range={}, format={}, xml={}, compat={:?}, overlays={:?}{active})",
-                            p.id,
-                            p.platform,
-                            p.platform_range,
-                            p.format,
-                            p.xml_schema,
-                            p.compat,
-                            p.overlays
-                        ));
-                    }
+        if let [(idx, mask)] = matched.as_slice() {
+            return self.variant_profile(*idx, *mask);
+        }
+        if matched.is_empty() {
+            let mut available = Vec::new();
+            for entry in &self.manifest_profiles {
+                for mask in 0..(1u32 << entry.overlays.len()) {
+                    let (active_ids, last_overlay) =
+                        active_variant_overlay(entry, &self.manifest_overlays, mask)?;
+                    let meta = variant_meta(entry, last_overlay);
+                    let id = effective_variant_id(entry, &active_ids);
+                    let active = if active_ids.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", active_overlays={active_ids:?}")
+                    };
+                    available.push(format!(
+                        "{id} (platform={}, range={}, format={}, xml={}, compat={:?}, overlays={:?}{active})",
+                        meta.platform,
+                        meta.platform_range,
+                        meta.format,
+                        meta.xml_schema,
+                        meta.compat,
+                        active_ids
+                    ));
                 }
-                let reason = if selector_errors.is_empty() {
-                    String::new()
-                } else {
-                    format!("; {}", selector_errors.join("; "))
-                };
-                Err(format!(
-                    "V8FB '{}': нет профиля под селектор platform={:?}, format={:?}, xml={:?}, compat={:?}{reason}; доступны: {}",
-                    self.bundle_id,
-                    selector.platform,
-                    selector.format,
-                    selector.xml_schema,
-                    selector.compat,
-                    available.join("; ")
-                ))
             }
-            many => Err(format!(
-                "V8FB '{}': селектор неоднозначен, подходят профили: {}",
+            let reason = if selector_errors.is_empty() {
+                String::new()
+            } else {
+                format!("; {}", selector_errors.join("; "))
+            };
+            return Err(format!(
+                "V8FB '{}': нет профиля под селектор platform={:?}, format={:?}, xml={:?}, compat={:?}{reason}; доступны: {}",
                 self.bundle_id,
-                many.iter()
-                    .map(|p| p.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
+                selector.platform,
+                selector.format,
+                selector.xml_schema,
+                selector.compat,
+                available.join("; ")
+            ));
         }
+        let mut ids: Vec<String> = Vec::with_capacity(matched.len());
+        for &(idx, mask) in &matched {
+            let entry = &self.manifest_profiles[idx];
+            let (active_ids, _) = active_variant_overlay(entry, &self.manifest_overlays, mask)?;
+            ids.push(effective_variant_id(entry, &active_ids));
+        }
+        Err(format!(
+            "V8FB '{}': селектор неоднозначен, подходят профили: {}",
+            self.bundle_id,
+            ids.join(", ")
+        ))
     }
 
     pub fn resolve_default(&self) -> Result<&PlatformProfile, String> {
         self.resolve(&ProfileSelector::default())
+    }
+
+    /// Полная проверка lazy-бандла: декодирует и валидирует все базовые
+    /// профили и все overlay-варианты, а также все секции manifest, включая
+    /// shared и неиспользуемые/перекрытые секции (ошибки кэшируются в слотах).
+    pub fn validate_all(&self) -> Result<(), String> {
+        for idx in 0..self.manifest_profiles.len() {
+            self.base_profile(idx)?;
+            let variants = self.slots[idx].variants.len();
+            for mask in 1..variants {
+                self.variant_profile(idx, mask as u32)?;
+            }
+        }
+        for section in &self.manifest_sections {
+            self.decode_section_slice(section)?;
+        }
+        Ok(())
+    }
+
+    fn decode_section_slice(&self, section: &ManifestSection) -> Result<Cow<'_, [u8]>, String> {
+        let start = section.offset as usize;
+        let end = start
+            .checked_add(section.len as usize)
+            .ok_or("V8FB: переполнение смещения секции")?;
+        let stored = self.raw_payload.get(start..end).ok_or_else(|| {
+            format!(
+                "V8FB: секция {}:{} выходит за payload ({start}..{end})",
+                section.owner, section.name
+            )
+        })?;
+        decode_section_payload(section, stored)
+    }
+
+    fn decode_section_by_owner(&self, owner: &str, name: &str) -> Result<Cow<'_, [u8]>, String> {
+        self.manifest_sections
+            .iter()
+            .find(|section| section.owner == owner && section.name == name)
+            .ok_or_else(|| format!("V8FB: нет секции '{name}' у '{owner}'"))
+            .and_then(|section| self.decode_section_slice(section))
+    }
+
+    fn base_sections(&self, idx: usize) -> Result<HashMap<&str, Cow<'_, [u8]>>, String> {
+        let entry = &self.manifest_profiles[idx];
+        let mut sections = HashMap::new();
+        // Сначала секции конкретного профиля (они перекрывают shared), затем
+        // shared-секции для имён, не перекрытых владельцем. Распаковка shared
+        // остаётся ленивой: перекрытая shared-секция не декодируется.
+        for section in &self.manifest_sections {
+            if section.owner == entry.id {
+                sections.insert(section.name.as_str(), self.decode_section_slice(section)?);
+            }
+        }
+        for section in &self.manifest_sections {
+            if section.owner == SHARED_OWNER && !sections.contains_key(section.name.as_str()) {
+                sections.insert(section.name.as_str(), self.decode_section_slice(section)?);
+            }
+        }
+        Ok(sections)
+    }
+
+    fn compute_base_profile(&self, idx: usize) -> Result<PlatformProfile, String> {
+        let entry = &self.manifest_profiles[idx];
+        let sections = self.base_sections(idx)?;
+        let profile = decode_profile_from_sections(entry, &sections)?;
+        profile
+            .validate()
+            .map_err(|e| format!("{e} (профиль '{}')", entry.id))?;
+        Ok(profile)
+    }
+
+    fn compute_variant_profile(
+        &self,
+        idx: usize,
+        mask: u32,
+        base: &PlatformProfile,
+    ) -> Result<PlatformProfile, String> {
+        let entry = &self.manifest_profiles[idx];
+        let (active_ids, last_overlay) =
+            active_variant_overlay(entry, &self.manifest_overlays, mask)?;
+        // Для каждого имени секции последний активный overlay, содержащий её,
+        // перекрывает базу (как при сборке merged-карты в строгом пути).
+        let mut override_provider: HashMap<&str, &str> = HashMap::new();
+        for overlay_id in &active_ids {
+            for section in &self.manifest_sections {
+                if section.owner == *overlay_id {
+                    override_provider.insert(section.name.as_str(), overlay_id.as_str());
+                }
+            }
+        }
+        let mut templates = None;
+        let mut item_meta = None;
+        let mut contexts = None;
+        let mut oracle_props = None;
+        let mut color_maps = None;
+        let mut events = None;
+        let mut std_pictures = None;
+        let mut std_commands = None;
+        let mut attrs_settings = None;
+        let mut layout = None;
+        for name in REQUIRED_SECTIONS {
+            let Some(provider) = override_provider.get(*name) else {
+                continue;
+            };
+            let data = self.decode_section_by_owner(provider, name).map_err(|e| {
+                if e.contains("нет секции") {
+                    format!("V8FB: у профиля '{}' нет секции '{name}'", entry.id)
+                } else {
+                    e
+                }
+            })?;
+            let data = data.as_ref();
+            match *name {
+                SECTION_TEMPLATES => templates = Some(decode_templates_section(data)?),
+                SECTION_ITEM_META => item_meta = Some(decode_item_meta_section(data)?),
+                SECTION_CONTEXTS => contexts = Some(decode_contexts_section(data)?),
+                SECTION_ORACLE_PROPS => oracle_props = Some(decode_oracle_props_section(data)?),
+                SECTION_COLOR_MAPS => color_maps = Some(decode_color_maps_section(data)?),
+                SECTION_EVENTS => events = Some(decode_string_map_section(data, "events")?),
+                SECTION_STD_PICTURES => {
+                    std_pictures = Some(decode_string_map_section(data, "std_pictures")?)
+                }
+                SECTION_STD_COMMANDS => {
+                    std_commands = Some(decode_nested_string_map_section(data)?)
+                }
+                SECTION_ATTRS_SETTINGS => {
+                    attrs_settings = Some(decode_attrs_settings_section(data)?)
+                }
+                SECTION_LAYOUT => layout = Some(decode_layout_section(data)?),
+                _ => {}
+            }
+        }
+        let mut layout = match layout {
+            Some(layout) => layout,
+            None => base.layout.clone(),
+        };
+        if let Some(o) = last_overlay {
+            layout.platform_version = platform_version_code(&o.platform)?;
+            let parts: Vec<&str> = o.platform.split('.').collect();
+            layout.platform_version_patch = if parts.len() == 4 {
+                parts[3].to_string()
+            } else {
+                "0".to_string()
+            };
+        }
+        let meta = variant_meta(entry, last_overlay);
+        let profile = PlatformProfile {
+            id: effective_variant_id(entry, &active_ids),
+            platform: meta.platform.to_string(),
+            platform_range: meta.platform_range.to_string(),
+            format: meta.format.to_string(),
+            xml_schema: meta.xml_schema.to_string(),
+            compat: meta.compat.to_vec(),
+            overlays: active_ids.clone(),
+            layout,
+            templates: match templates {
+                Some(value) => value,
+                None => base.templates.clone(),
+            },
+            item_meta: match item_meta {
+                Some(value) => value,
+                None => base.item_meta.clone(),
+            },
+            contexts: match contexts {
+                Some(value) => value,
+                None => base.contexts.clone(),
+            },
+            oracle_props: match oracle_props {
+                Some(value) => value,
+                None => base.oracle_props.clone(),
+            },
+            color_maps: match color_maps {
+                Some(value) => value,
+                None => base.color_maps.clone(),
+            },
+            events: match events {
+                Some(value) => value,
+                None => base.events.clone(),
+            },
+            std_pictures: match std_pictures {
+                Some(value) => value,
+                None => base.std_pictures.clone(),
+            },
+            std_commands: match std_commands {
+                Some(value) => value,
+                None => base.std_commands.clone(),
+            },
+            attrs_settings: match attrs_settings {
+                Some(value) => value,
+                None => base.attrs_settings.clone(),
+            },
+        };
+        profile
+            .validate()
+            .map_err(|e| format!("{e} (профиль '{}', overlay {:?})", entry.id, active_ids))?;
+        validate_overlay_monotonic(base, &profile)
+            .map_err(|e| format!("{e} (профиль '{}', overlay {:?})", entry.id, active_ids))?;
+        Ok(profile)
+    }
+
+    fn base_profile(&self, idx: usize) -> Result<&PlatformProfile, String> {
+        let slot = &self.slots[idx].base;
+        match slot.get_or_init(|| self.compute_base_profile(idx)) {
+            Ok(profile) => Ok(profile),
+            Err(error) => Err(error.clone()),
+        }
+    }
+
+    fn variant_profile(&self, idx: usize, mask: u32) -> Result<&PlatformProfile, String> {
+        if mask == 0 {
+            return self.base_profile(idx);
+        }
+        let slot = &self.slots[idx].variants[mask as usize];
+        match slot.get_or_init(|| {
+            let base = self.base_profile(idx)?;
+            self.compute_variant_profile(idx, mask, base)
+        }) {
+            Ok(profile) => Ok(profile),
+            Err(error) => Err(error.clone()),
+        }
     }
 }
 
@@ -1591,7 +1967,7 @@ pub fn load_process(path: impl AsRef<Path>) -> Result<Arc<CompiledBundle>, Strin
             return Ok(cached.bundle.clone());
         }
     }
-    let loaded = Arc::new(CompiledBundle::load_file(&key)?);
+    let loaded = Arc::new(CompiledBundle::load_file_lazy(&key)?);
     // Кэшируем, только если файл не изменился за время чтения.
     let stable = file_fingerprint(&key).is_ok_and(|after| after == fingerprint);
     if !stable {
@@ -2488,6 +2864,8 @@ struct ManifestSection {
     offset: u32,
     len: u32,
     sha256: [u8; 32],
+    encoding: u8,
+    raw_len: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -2509,6 +2887,7 @@ fn validate_manifest_profile_meta(
     let _ = platform_version_code(&p.platform)?;
     let _ = parse_form_format(&p.format)?;
     validate_xml_schema(&p.xml_schema)?;
+    validate_platform_xml_pair(&p.platform, &p.xml_schema, &format!("профиль '{}'", p.id))?;
     validate_compat(&p.compat, &format!("профиль '{}'", p.id))?;
     let range = validate_platform_range(
         &p.platform_range,
@@ -2560,6 +2939,8 @@ fn validate_overlay_meta(
             o.xml_schema, target.id, target.xml_schema
         ));
     }
+    validate_xml_schema(&o.xml_schema)?;
+    validate_platform_xml_pair(&o.platform, &o.xml_schema, &what)?;
     validate_compat(&o.compat, &what)?;
     for item in &o.compat {
         if item == "*" && !target.compat.iter().any(|c| c == "*") {
@@ -2731,9 +3112,92 @@ fn decode_string_vec(r: &mut Reader<'_>) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, String> {
+fn encode_section_payload(data: &[u8]) -> Result<(Vec<u8>, u8, u32), String> {
+    let raw_len =
+        u32::try_from(data.len()).map_err(|_| "V8FB: секция превышает 4 ГиБ".to_string())?;
+    let mut enc = DeflateEncoder::new(Vec::new(), Compression::best());
+    enc.write_all(data)
+        .map_err(|e| format!("V8FB: deflate секции: {e}"))?;
+    let compressed = enc
+        .finish()
+        .map_err(|e| format!("V8FB: deflate секции: {e}"))?;
+    if compressed.len() < data.len() {
+        Ok((compressed, SECTION_ENCODING_DEFLATE, raw_len))
+    } else {
+        Ok((data.to_vec(), SECTION_ENCODING_RAW, raw_len))
+    }
+}
+
+fn decode_section_payload<'a>(
+    section: &ManifestSection,
+    stored: &'a [u8],
+) -> Result<Cow<'a, [u8]>, String> {
+    if stored.len() != section.len as usize {
+        return Err(format!(
+            "V8FB: секция {}:{}: длина {} не совпадает с manifest len {}",
+            section.owner,
+            section.name,
+            stored.len(),
+            section.len
+        ));
+    }
+    let raw_len = section.raw_len as usize;
+    if raw_len > MAX_SECTION_RAW_LEN {
+        return Err(format!(
+            "V8FB: секция {}:{}: raw_len {raw_len} превышает лимит {MAX_SECTION_RAW_LEN}",
+            section.owner, section.name
+        ));
+    }
+    match section.encoding {
+        SECTION_ENCODING_RAW => {
+            if raw_len != stored.len() {
+                return Err(format!(
+                    "V8FB: секция {}:{}: encoding=raw, но raw_len {raw_len} != len {}",
+                    section.owner,
+                    section.name,
+                    stored.len()
+                ));
+            }
+            Ok(Cow::Borrowed(stored))
+        }
+        SECTION_ENCODING_DEFLATE => {
+            let mut dec = DeflateDecoder::new(stored).take(raw_len as u64 + 1);
+            let mut out = Vec::new();
+            dec.read_to_end(&mut out).map_err(|e| {
+                format!(
+                    "V8FB: секция {}:{}: ошибка deflate: {e}",
+                    section.owner, section.name
+                )
+            })?;
+            if out.len() != raw_len {
+                return Err(format!(
+                    "V8FB: секция {}:{}: распаковано {} байт вместо raw_len {raw_len}",
+                    section.owner,
+                    section.name,
+                    out.len()
+                ));
+            }
+            let consumed = dec.into_inner().total_in();
+            if consumed != stored.len() as u64 {
+                return Err(format!(
+                    "V8FB: секция {}:{}: лишние байты после конца deflate-потока (потреблено {consumed} из {})",
+                    section.owner,
+                    section.name,
+                    stored.len()
+                ));
+            }
+            Ok(Cow::Owned(out))
+        }
+        other => Err(format!(
+            "V8FB: секция {}:{}: неизвестный encoding {other} (ожидалось 0 или 1)",
+            section.owner, section.name
+        )),
+    }
+}
+
+fn encode_manifest(manifest: &Manifest, version: u16) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
-    put_u16(&mut body, MANIFEST_VERSION);
+    put_u16(&mut body, version);
     put_str(&mut body, &manifest.bundle_id)?;
     put_str(&mut body, &manifest.platform_range)?;
     put_usize(&mut body, manifest.profiles.len(), "profiles count")?;
@@ -2763,17 +3227,26 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>, String> {
         put_u32(&mut body, section.offset);
         put_u32(&mut body, section.len);
         body.extend_from_slice(&section.sha256);
+        if version == MANIFEST_VERSION {
+            put_u8(&mut body, section.encoding);
+            put_u32(&mut body, section.raw_len);
+        }
     }
     body.extend_from_slice(&hash32(&body));
     Ok(body)
 }
 
-fn decode_manifest(body: &[u8]) -> Result<Manifest, String> {
+fn decode_manifest(body: &[u8], format_version: u16) -> Result<Manifest, String> {
     let mut r = Reader::new(body);
     let version = r.u16("manifest version")?;
-    if version != MANIFEST_VERSION {
+    if version != MANIFEST_VERSION_V1 && version != MANIFEST_VERSION {
         return Err(format!(
-            "V8FB: неподдерживаемая версия manifest {version} (ожидалась {MANIFEST_VERSION})"
+            "V8FB: неподдерживаемая версия manifest {version} (поддерживаются {MANIFEST_VERSION_V1} и {MANIFEST_VERSION})"
+        ));
+    }
+    if version != format_version {
+        return Err(format!(
+            "V8FB: версия manifest {version} не совпадает с версией формата {format_version}"
         ));
     }
     let bundle_id = r.string("manifest bundle_id")?;
@@ -2811,6 +3284,7 @@ fn decode_manifest(body: &[u8]) -> Result<Manifest, String> {
     let section_count = r.count("manifest sections count")?;
     let mut sections =
         vec_with_bounded_capacity(section_count, r.remaining(), 48, "manifest sections count")?;
+    let mut total_raw_len: u64 = 0;
     for _ in 0..section_count {
         let owner = r.string("section owner")?;
         let name = r.string("section name")?;
@@ -2819,12 +3293,49 @@ fn decode_manifest(body: &[u8]) -> Result<Manifest, String> {
         let raw = r.take(32, "section sha256")?;
         let mut sha256 = [0u8; 32];
         sha256.copy_from_slice(raw);
+        let (encoding, raw_len) = if version == MANIFEST_VERSION {
+            let encoding = r.u8("section encoding")?;
+            let raw_len = r.u32("section raw_len")?;
+            if raw_len as usize > MAX_SECTION_RAW_LEN {
+                return Err(format!(
+                    "V8FB: секция {owner}:{name}: raw_len {raw_len} превышает лимит {MAX_SECTION_RAW_LEN} (защита от zip-bomb)"
+                ));
+            }
+            match encoding {
+                SECTION_ENCODING_RAW => {
+                    if raw_len != len {
+                        return Err(format!(
+                            "V8FB: секция {owner}:{name}: encoding=raw, но raw_len {raw_len} != len {len}"
+                        ));
+                    }
+                }
+                SECTION_ENCODING_DEFLATE => {}
+                other => {
+                    return Err(format!(
+                        "V8FB: секция {owner}:{name}: неизвестный encoding {other} (ожидалось 0 или 1)"
+                    ));
+                }
+            }
+            (encoding, raw_len)
+        } else {
+            (SECTION_ENCODING_RAW, len)
+        };
+        total_raw_len = total_raw_len
+            .checked_add(u64::from(raw_len))
+            .ok_or("V8FB: переполнение суммарного raw_len секций manifest")?;
+        if total_raw_len > MAX_TOTAL_RAW_LEN as u64 {
+            return Err(format!(
+                "V8FB: суммарный raw_len секций manifest {total_raw_len} превышает лимит {MAX_TOTAL_RAW_LEN} (защита от zip-bomb)"
+            ));
+        }
         let section = ManifestSection {
             owner,
             name,
             offset,
             len,
             sha256,
+            encoding,
+            raw_len,
         };
         try_push(&mut sections, section, "manifest sections")?;
     }
@@ -2868,8 +3379,12 @@ fn encode_profile_sections(
     ])
 }
 
-fn assemble_bundle(manifest: &Manifest, payload: &[u8]) -> Result<Vec<u8>, String> {
-    let manifest_bytes = encode_manifest(manifest)?;
+fn assemble_bundle_with_version(
+    manifest: &Manifest,
+    payload: &[u8],
+    version: u16,
+) -> Result<Vec<u8>, String> {
+    let manifest_bytes = encode_manifest(manifest, version)?;
     let payload_len =
         u32::try_from(payload.len()).map_err(|_| "V8FB: payload превышает 4 ГиБ".to_string())?;
     let manifest_len = u32::try_from(manifest_bytes.len())
@@ -2883,13 +3398,47 @@ fn assemble_bundle(manifest: &Manifest, payload: &[u8]) -> Result<Vec<u8>, Strin
     )
     .map_err(|_| "V8FB: не удалось выделить память под бандл".to_string())?;
     out.extend_from_slice(&MAGIC);
-    put_u16(&mut out, FORMAT_VERSION);
+    put_u16(&mut out, version);
     put_u32(&mut out, manifest_len);
     put_u32(&mut out, payload_len);
     out.extend_from_slice(&hash32(payload));
     out.extend_from_slice(&manifest_bytes);
     out.extend_from_slice(payload);
     Ok(out)
+}
+
+fn assemble_bundle(manifest: &Manifest, payload: &[u8]) -> Result<Vec<u8>, String> {
+    assemble_bundle_with_version(manifest, payload, FORMAT_VERSION)
+}
+
+fn assemble_bundle_v1(manifest: &Manifest, payload: &[u8]) -> Result<Vec<u8>, String> {
+    assemble_bundle_with_version(manifest, payload, FORMAT_VERSION_V1)
+}
+
+fn push_section(
+    payload: &mut Vec<u8>,
+    sections: &mut Vec<ManifestSection>,
+    owner: &str,
+    name: &str,
+    data: &[u8],
+) -> Result<(), String> {
+    let (stored, encoding, raw_len) = encode_section_payload(data)?;
+    let offset =
+        u32::try_from(payload.len()).map_err(|_| "V8FB: payload превышает 4 ГиБ".to_string())?;
+    let len =
+        u32::try_from(stored.len()).map_err(|_| "V8FB: секция превышает 4 ГиБ".to_string())?;
+    let sha256 = hash32(&stored);
+    payload.extend_from_slice(&stored);
+    sections.push(ManifestSection {
+        owner: owner.to_string(),
+        name: name.to_string(),
+        offset,
+        len,
+        sha256,
+        encoding,
+        raw_len,
+    });
+    Ok(())
 }
 
 type EncodedProfilesLayout = (
@@ -2899,6 +3448,92 @@ type EncodedProfilesLayout = (
     Vec<u8>,
 );
 
+struct LogicalSectionGroup {
+    owner: String,
+    is_overlay: bool,
+    sections: Vec<(&'static str, Vec<u8>)>,
+}
+
+impl LogicalSectionGroup {
+    fn base(owner: &str, sections: Vec<(&'static str, Vec<u8>)>) -> Self {
+        Self {
+            owner: owner.to_string(),
+            is_overlay: false,
+            sections,
+        }
+    }
+
+    fn overlay(owner: &str, sections: Vec<(&'static str, Vec<u8>)>) -> Self {
+        Self {
+            owner: owner.to_string(),
+            is_overlay: true,
+            sections,
+        }
+    }
+}
+
+/// Собирает payload и таблицу секций из логических секций владельцев.
+///
+/// Одинаковые по `(name, raw bytes)` секции, встречающиеся у двух и более
+/// базовых профилей, выносятся в одну shared-секцию с `owner = ""`
+/// (сжимается один раз, дубликаты в payload не попадают). Shared-имя
+/// уникально: при нескольких разных вариантах одного имени shared выбирается
+/// первый встретившийся вариант с повторами, остальные остаются у владельцев.
+/// Overlay-секции в shared не переносятся. Порядок обхода групп и секций
+/// детерминирован; при отсутствии дубликатов результат совпадает с
+/// последовательной записью секций владельцев.
+fn assemble_logical_sections(
+    groups: &[LogicalSectionGroup],
+) -> Result<(Vec<ManifestSection>, Vec<u8>), String> {
+    let mut base_variants: HashMap<&'static str, Vec<(Vec<u8>, usize)>> = HashMap::new();
+    for group in groups.iter().filter(|group| !group.is_overlay) {
+        for (name, data) in &group.sections {
+            let variants = base_variants.entry(*name).or_default();
+            match variants.iter_mut().find(|(bytes, _)| bytes == data) {
+                Some((_, count)) => *count += 1,
+                None => variants.push((data.clone(), 1)),
+            }
+        }
+    }
+    let mut shared_by_name: HashMap<&'static str, Vec<u8>> = HashMap::new();
+    for group in groups.iter().filter(|group| !group.is_overlay) {
+        for (name, data) in &group.sections {
+            if shared_by_name.contains_key(name) {
+                continue;
+            }
+            let repeated = base_variants.get(name).is_some_and(|variants| {
+                variants
+                    .iter()
+                    .any(|(bytes, count)| bytes == data && *count >= 2)
+            });
+            if repeated {
+                shared_by_name.insert(*name, data.clone());
+            }
+        }
+    }
+
+    let mut payload = Vec::new();
+    let mut sections = Vec::new();
+    let mut emitted_shared: HashSet<&'static str> = HashSet::new();
+    for group in groups {
+        for (name, data) in &group.sections {
+            let use_shared = !group.is_overlay
+                && shared_by_name
+                    .get(name)
+                    .is_some_and(|shared| shared.as_slice() == data.as_slice());
+            if use_shared {
+                if !emitted_shared.insert(name) {
+                    continue;
+                }
+                push_section(&mut payload, &mut sections, SHARED_OWNER, name, data)?;
+            } else {
+                push_section(&mut payload, &mut sections, &group.owner, name, data)?;
+            }
+        }
+    }
+    Ok((sections, payload))
+}
+
 fn encode_profiles_layout(
     profiles: &[PlatformProfile],
     bundle_range: &PlatformRange,
@@ -2906,9 +3541,8 @@ fn encode_profiles_layout(
     if profiles.is_empty() {
         return Err("V8FB: нельзя собрать бандл без профилей".into());
     }
-    let mut payload = Vec::new();
     let mut manifest_profiles = Vec::with_capacity(profiles.len());
-    let mut sections = Vec::new();
+    let mut groups = Vec::with_capacity(profiles.len());
     for profile in profiles {
         profile.validate()?;
         if !profile.overlays.is_empty() {
@@ -2938,22 +3572,12 @@ fn encode_profiles_layout(
             compat: profile.compat.clone(),
             overlays: Vec::new(),
         });
-        for (name, data) in encode_profile_sections(profile)? {
-            let offset = u32::try_from(payload.len())
-                .map_err(|_| "V8FB: payload превышает 4 ГиБ".to_string())?;
-            let len = u32::try_from(data.len())
-                .map_err(|_| "V8FB: секция превышает 4 ГиБ".to_string())?;
-            let sha256 = hash32(&data);
-            payload.extend_from_slice(&data);
-            sections.push(ManifestSection {
-                owner: profile.id.clone(),
-                name: name.to_string(),
-                offset,
-                len,
-                sha256,
-            });
-        }
+        groups.push(LogicalSectionGroup::base(
+            &profile.id,
+            encode_profile_sections(profile)?,
+        ));
     }
+    let (sections, payload) = assemble_logical_sections(&groups)?;
     Ok((manifest_profiles, Vec::new(), sections, payload))
 }
 
@@ -3111,6 +3735,20 @@ const FILES_459_854: ProfileDataFiles = ProfileDataFiles {
     attrs_settings: "attrs_settings_459.txt",
 };
 
+const FILES_851: ProfileDataFiles = ProfileDataFiles {
+    templates: "templates_851.json",
+    templates_oracle: "templates_oracle_851.json",
+    item_meta: "item_meta_851.json",
+    props: "props_459.json",
+    events: "events.json",
+    std_pictures: "std_pictures.json",
+    std_pictures_extra: "std_pictures_459.json",
+    color_maps: "color_maps_459.json",
+    std_commands: "std_commands_459.json",
+    oracle_props: "oracle_props_851.json",
+    attrs_settings: "attrs_settings_459.txt",
+};
+
 /// Разбор всех исходных `data/*` в один профиль `8.3.20 / 4/49 / XML 2.13`.
 pub fn compile_profile_from_data_dir(data_dir: &Path) -> Result<PlatformProfile, String> {
     let meta = ProfileMeta {
@@ -3230,6 +3868,25 @@ pub fn compile_profile_459_from_data_dir(data_dir: &Path) -> Result<PlatformProf
         form_layout: 59,
     };
     compile_profile_named(data_dir, &FILES_459_854, &meta)
+}
+
+/// Разбор данных профиля 8.5.1 / 4/59 / XML 2.21.
+pub fn compile_profile_851_from_data_dir(data_dir: &Path) -> Result<PlatformProfile, String> {
+    let meta = ProfileMeta {
+        id: "platform-8.5.1",
+        platform: "8.5.1",
+        platform_range: ">=8.5.1,<8.5.4",
+        format: "4/59",
+        xml_schema: "2.21",
+        compat: vec!["8.5.1"],
+        binary_version_major: 216,
+        binary_version_minor: 0,
+        platform_version: "80501",
+        platform_version_patch: "0",
+        form_format: 4,
+        form_layout: 59,
+    };
+    compile_profile_named(data_dir, &FILES_851, &meta)
 }
 
 fn compile_profile_named(
@@ -3695,7 +4352,7 @@ pub fn validate_catalog_coverage(
     })
 }
 
-/// Компиляция `data/*` в `.v8fb` v1 с проверкой покрытия каталога и
+/// Компиляция `data/*` в `.v8fb` v2 с проверкой покрытия каталога и
 /// контрольным round-trip декодированием.
 pub fn compile_bundle_from_data(
     data_dir: &Path,
@@ -3708,27 +4365,19 @@ pub fn compile_bundle_from_data(
     let platform_range = profile.platform_range.clone();
     let bundle_range = PlatformRange::parse(&platform_range)
         .map_err(|e| format!("V8FB: platform_range бандла: {e}"))?;
-    let variants = vec![vec![(Vec::new(), profile.clone())]];
     let profiles = vec![profile];
     let (manifest_profiles, manifest_overlays, manifest_sections, raw_payload) =
         encode_profiles_layout(&profiles, &bundle_range)?;
-    let payload_sha256 = hash32(&raw_payload);
-    let bundle = CompiledBundle {
+    let manifest = Manifest {
         bundle_id,
         platform_range,
-        profiles,
-        variants,
-        payload_sha256,
-        overlay_count: manifest_overlays.len(),
-        section_count: manifest_sections.len(),
-        manifest_profiles,
-        manifest_overlays,
-        manifest_sections,
-        raw_payload,
+        profiles: manifest_profiles,
+        overlays: manifest_overlays,
+        sections: manifest_sections,
     };
-    let bytes = bundle.to_bytes()?;
+    let bytes = assemble_bundle(&manifest, &raw_payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 1 {
+    if decoded.profiles()?.len() != 1 {
         return Err("V8FB: после компиляции ожидался один профиль".into());
     }
     if decoded.to_bytes()? != bytes {
@@ -3846,31 +4495,6 @@ pub fn compile_range_bundle_from_data(
     let target_range_23 = validate_manifest_profile_meta(&range_8323, &bundle_range)?;
     validate_overlay_meta(&overlay_27, &range_8323, &target_range_23)?;
 
-    let mut payload = Vec::new();
-    let mut sections = Vec::new();
-    let append_sections = |payload: &mut Vec<u8>,
-                           sections: &mut Vec<ManifestSection>,
-                           owner: &str,
-                           data: Vec<(&'static str, Vec<u8>)>|
-     -> Result<(), String> {
-        for (name, bytes) in data {
-            let offset = u32::try_from(payload.len())
-                .map_err(|_| "V8FB: payload превышает 4 ГиБ".to_string())?;
-            let len = u32::try_from(bytes.len())
-                .map_err(|_| "V8FB: секция превышает 4 ГиБ".to_string())?;
-            let sha256 = hash32(&bytes);
-            payload.extend_from_slice(&bytes);
-            sections.push(ManifestSection {
-                owner: owner.to_string(),
-                name: name.to_string(),
-                offset,
-                len,
-                sha256,
-            });
-        }
-        Ok(())
-    };
-
     if !profile_8320.overlays.is_empty()
         || !profile_8321.overlays.is_empty()
         || !profile_8322.overlays.is_empty()
@@ -3881,19 +4505,8 @@ pub fn compile_range_bundle_from_data(
             "V8FB: исходные профили для диапазонной сборки не должны иметь overlays".into(),
         );
     }
-    append_sections(
-        &mut payload,
-        &mut sections,
-        &profile_8320.id,
-        encode_profile_sections(&profile_8320)?,
-    )?;
+    let sections_8320 = encode_profile_sections(&profile_8320)?;
     let base_sections_21 = encode_profile_sections(&profile_8321)?;
-    append_sections(
-        &mut payload,
-        &mut sections,
-        &profile_8321.id,
-        base_sections_21.clone(),
-    )?;
     let diff_sections = |base: &[(&'static str, Vec<u8>)],
                          full: Vec<(&'static str, Vec<u8>)>|
      -> Vec<(&'static str, Vec<u8>)> {
@@ -3915,30 +4528,20 @@ pub fn compile_range_bundle_from_data(
     if overlay_sections_22.is_empty() {
         return Err("V8FB: overlay 8.3.22 не содержит отличий от базы 8.3.21".into());
     }
-    append_sections(
-        &mut payload,
-        &mut sections,
-        overlay_id_22,
-        overlay_sections_22,
-    )?;
     let base_sections_23 = encode_profile_sections(&profile_8323)?;
-    append_sections(
-        &mut payload,
-        &mut sections,
-        &profile_8323.id,
-        base_sections_23.clone(),
-    )?;
     let full_sections_27 = encode_profile_sections(&profile_8327)?;
     let overlay_sections_27 = diff_sections(&base_sections_23, full_sections_27);
     if overlay_sections_27.is_empty() {
         return Err("V8FB: overlay 8.3.27 не содержит отличий от базы 8.3.23".into());
     }
-    append_sections(
-        &mut payload,
-        &mut sections,
-        overlay_id_27,
-        overlay_sections_27,
-    )?;
+    let groups = [
+        LogicalSectionGroup::base(&profile_8320.id, sections_8320),
+        LogicalSectionGroup::base(&profile_8321.id, base_sections_21),
+        LogicalSectionGroup::overlay(overlay_id_22, overlay_sections_22),
+        LogicalSectionGroup::base(&profile_8323.id, base_sections_23),
+        LogicalSectionGroup::overlay(overlay_id_27, overlay_sections_27),
+    ];
+    let (sections, payload) = assemble_logical_sections(&groups)?;
 
     let manifest = Manifest {
         bundle_id: "platform-range-8.3.20-8.3.28".to_string(),
@@ -3949,7 +4552,7 @@ pub fn compile_range_bundle_from_data(
     };
     let bytes = assemble_bundle(&manifest, &payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 3 || decoded.overlay_count() != 2 {
+    if decoded.profiles()?.len() != 3 || decoded.overlay_count() != 2 {
         return Err("V8FB: после диапазонной сборки ожидалось 3 профиля и 2 overlay".into());
     }
     let p20 = decoded.resolve(&ProfileSelector::new().platform("8.3.20"))?;
@@ -4038,10 +4641,13 @@ pub struct RangeCoverage85 {
     pub coverage_8322: CatalogCoverage,
     pub coverage_8323: CatalogCoverage,
     pub coverage_8327: CatalogCoverage,
+    pub coverage_851: CatalogCoverage,
     pub coverage_854: CatalogCoverage,
 }
 
-/// Диапазонный бандл `>=8.3.20,<8.6` с профилем 8.5.4/4/59/XML 2.22.
+/// Диапазонный бандл `>=8.3.20,<8.6` с профилями 8.5.1/4/59/XML 2.21 и
+/// 8.5.4/4/59/XML 2.22.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_range_bundle_85_from_data(
     data_dir: &Path,
     catalog_449: &Path,
@@ -4049,6 +4655,7 @@ pub fn compile_range_bundle_85_from_data(
     catalog_8322: &Path,
     catalog_8323: &Path,
     catalog_8327: &Path,
+    catalog_851: &Path,
     catalog_85: &Path,
 ) -> Result<(Vec<u8>, RangeCoverage85), String> {
     let p20 = compile_profile_from_data_dir(data_dir)?;
@@ -4070,6 +4677,9 @@ pub fn compile_range_bundle_85_from_data(
     p27.validate()?;
     validate_overlay_monotonic(&p23, &p27)
         .map_err(|e| format!("V8FB: диапазонный бандл (8.3.27 overlay): {e}"))?;
+    let p851 = compile_profile_851_from_data_dir(data_dir)?;
+    let c851 = validate_catalog_coverage(&p851, catalog_851)?;
+    p851.validate()?;
     let p85 = compile_profile_459_from_data_dir(data_dir)?;
     let c85 = validate_catalog_coverage(&p85, catalog_85)?;
     p85.validate()?;
@@ -4078,6 +4688,7 @@ pub fn compile_range_bundle_85_from_data(
         || !p22.overlays.is_empty()
         || !p23.overlays.is_empty()
         || !p27.overlays.is_empty()
+        || !p851.overlays.is_empty()
         || !p85.overlays.is_empty()
     {
         return Err(
@@ -4099,6 +4710,7 @@ pub fn compile_range_bundle_85_from_data(
     let m20 = mp(&p20, vec![]);
     let m21 = mp(&p21, vec![oid22.to_string()]);
     let m23 = mp(&p23, vec![oid27.to_string()]);
+    let m851 = mp(&p851, vec![]);
     let m85 = mp(&p85, vec![]);
     let ov22 = ManifestOverlay {
         id: oid22.to_string(),
@@ -4119,7 +4731,7 @@ pub fn compile_range_bundle_85_from_data(
         compat: p27.compat.clone(),
     };
     let bundle_range = PlatformRange::parse(">=8.3.20,<8.6").map_err(|e| format!("V8FB: {e}"))?;
-    for m in [&m20, &m21, &m23, &m85] {
+    for m in [&m20, &m21, &m23, &m851, &m85] {
         validate_manifest_profile_meta(m, &bundle_range)?;
     }
     let r21 = validate_manifest_profile_meta(&m21, &bundle_range)?;
@@ -4127,32 +4739,8 @@ pub fn compile_range_bundle_85_from_data(
     let r23 = validate_manifest_profile_meta(&m23, &bundle_range)?;
     validate_overlay_meta(&ov27, &m23, &r23)?;
 
-    let mut payload = Vec::new();
-    let mut sections = Vec::new();
-    let append = |payload: &mut Vec<u8>,
-                  sections: &mut Vec<ManifestSection>,
-                  owner: &str,
-                  data: Vec<(&'static str, Vec<u8>)>|
-     -> Result<(), String> {
-        for (name, bytes) in data {
-            let offset = u32::try_from(payload.len()).map_err(|_| "V8FB: payload > 4 ГиБ")?;
-            let len = u32::try_from(bytes.len()).map_err(|_| "V8FB: секция > 4 ГиБ")?;
-            let sha256 = hash32(&bytes);
-            payload.extend_from_slice(&bytes);
-            sections.push(ManifestSection {
-                owner: owner.to_string(),
-                name: name.to_string(),
-                offset,
-                len,
-                sha256,
-            });
-        }
-        Ok(())
-    };
     let s20 = encode_profile_sections(&p20)?;
-    append(&mut payload, &mut sections, &p20.id, s20)?;
     let s21 = encode_profile_sections(&p21)?;
-    append(&mut payload, &mut sections, &p21.id, s21.clone())?;
     let s22 = encode_profile_sections(&p22)?;
     let diff = |base: &[(&'static str, Vec<u8>)], full: Vec<(&'static str, Vec<u8>)>| {
         full.into_iter()
@@ -4168,31 +4756,50 @@ pub fn compile_range_bundle_85_from_data(
     if o22.is_empty() {
         return Err("V8FB: overlay 8.3.22 не содержит отличий от базы 8.3.21".into());
     }
-    append(&mut payload, &mut sections, oid22, o22)?;
     let s23 = encode_profile_sections(&p23)?;
-    append(&mut payload, &mut sections, &p23.id, s23.clone())?;
     let o27 = diff(&s23, encode_profile_sections(&p27)?);
     if o27.is_empty() {
         return Err("V8FB: overlay 8.3.27 не содержит отличий от базы 8.3.23".into());
     }
-    append(&mut payload, &mut sections, oid27, o27)?;
-    append(
-        &mut payload,
-        &mut sections,
-        &p85.id,
-        encode_profile_sections(&p85)?,
-    )?;
+    let s851 = encode_profile_sections(&p851)?;
+    let s85 = encode_profile_sections(&p85)?;
+    let groups = [
+        LogicalSectionGroup::base(&p20.id, s20),
+        LogicalSectionGroup::base(&p21.id, s21),
+        LogicalSectionGroup::overlay(oid22, o22),
+        LogicalSectionGroup::base(&p23.id, s23),
+        LogicalSectionGroup::overlay(oid27, o27),
+        LogicalSectionGroup::base(&p851.id, s851),
+        LogicalSectionGroup::base(&p85.id, s85),
+    ];
+    let (sections, payload) = assemble_logical_sections(&groups)?;
     let manifest = Manifest {
         bundle_id: "platform-range-8.3.20-8.5".to_string(),
         platform_range: ">=8.3.20,<8.6".to_string(),
-        profiles: vec![m20, m21, m23, m85],
+        profiles: vec![m20, m21, m23, m851, m85],
         overlays: vec![ov22, ov27],
         sections,
     };
     let bytes = assemble_bundle(&manifest, &payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 4 || decoded.overlay_count() != 2 {
-        return Err("V8FB: после диапазонной сборки 8.5 ожидалось 4 профиля и 2 overlay".into());
+    if decoded.profiles()?.len() != 5 || decoded.overlay_count() != 2 {
+        return Err("V8FB: после диапазонной сборки 8.5 ожидалось 5 профилей и 2 overlay".into());
+    }
+    for sel in [
+        ProfileSelector::new().platform("8.5.1"),
+        ProfileSelector::new().platform("8.5.1.1664"),
+        ProfileSelector::new().platform("8.5.2"),
+        ProfileSelector::new().platform("8.5.3"),
+        ProfileSelector::new()
+            .platform("8.5.1")
+            .format("4/59")
+            .xml_schema("2.21")
+            .compat("8.5.1"),
+    ] {
+        let p = decoded.resolve(&sel)?;
+        if p.id != "platform-8.5.1" || p.layout.platform_version != "80501" {
+            return Err("V8FB: диапазонный бандл 8.5: профиль 8.5.1 разрешился неверно".into());
+        }
     }
     for sel in [
         ProfileSelector::new().platform("8.5.4"),
@@ -4210,9 +4817,11 @@ pub fn compile_range_bundle_85_from_data(
     }
     for sel in [
         ProfileSelector::new().platform("8.5"),
-        ProfileSelector::new().platform("8.5.1"),
+        ProfileSelector::new().platform("8.5.0"),
         ProfileSelector::new().platform("8.5.4").compat("8.5"),
         ProfileSelector::new().platform("8.6"),
+        ProfileSelector::new().platform("8.3.28"),
+        ProfileSelector::new().platform("8.4"),
     ] {
         if decoded.resolve(&sel).is_ok() {
             return Err(format!(
@@ -4226,16 +4835,86 @@ pub fn compile_range_bundle_85_from_data(
     Ok((
         bytes,
         RangeCoverage85 {
-            profiles: 4,
+            profiles: 5,
             overlays: 2,
             coverage_8320: c20,
             coverage_8321: c21,
             coverage_8322: c22,
             coverage_8323: c23,
             coverage_8327: c27,
+            coverage_851: c851,
             coverage_854: c85,
         },
     ))
+}
+
+/// Компиляция отдельного бандла только с профилем 8.5.1 (`platform-8.5.1`,
+/// `platform_range >=8.5.1,<8.5.4`, формат 4/59, XML 2.21, покрытие 68/2859).
+pub fn compile_bundle_851_from_data(
+    data_dir: &Path,
+    catalog_851: &Path,
+) -> Result<(Vec<u8>, CatalogCoverage), String> {
+    let profile = compile_profile_851_from_data_dir(data_dir)?;
+    let coverage = validate_catalog_coverage(&profile, catalog_851)?;
+    profile.validate()?;
+    if !profile.overlays.is_empty() {
+        return Err("V8FB: исходный профиль 8.5.1 не должен иметь overlays".into());
+    }
+    let bundle_id = profile.id.clone();
+    let platform_range = profile.platform_range.clone();
+    let bundle_range = PlatformRange::parse(&platform_range)
+        .map_err(|e| format!("V8FB: platform_range бандла: {e}"))?;
+    let profiles = vec![profile];
+    let (manifest_profiles, manifest_overlays, manifest_sections, raw_payload) =
+        encode_profiles_layout(&profiles, &bundle_range)?;
+    let manifest = Manifest {
+        bundle_id,
+        platform_range,
+        profiles: manifest_profiles,
+        overlays: manifest_overlays,
+        sections: manifest_sections,
+    };
+    let bytes = assemble_bundle(&manifest, &raw_payload)?;
+    let decoded = CompiledBundle::from_bytes(&bytes)?;
+    if decoded.profiles()?.len() != 1 || decoded.overlay_count() != 0 {
+        return Err("V8FB: после сборки бандла 8.5.1 ожидался 1 профиль без overlays".into());
+    }
+    if decoded.platform_range() != ">=8.5.1,<8.5.4" {
+        return Err("V8FB: у бандла 8.5.1 неожиданный platform_range".into());
+    }
+    for sel in [
+        ProfileSelector::new().platform("8.5.1"),
+        ProfileSelector::new().platform("8.5.1.1664"),
+        ProfileSelector::new().platform("8.5.2"),
+        ProfileSelector::new().platform("8.5.3"),
+        ProfileSelector::new()
+            .platform("8.5.1")
+            .format("4/59")
+            .xml_schema("2.21")
+            .compat("8.5.1"),
+    ] {
+        let p = decoded.resolve(&sel)?;
+        if p.id != "platform-8.5.1" || p.layout.platform_version != "80501" {
+            return Err("V8FB: бандл 8.5.1: профиль разрешился неверно".into());
+        }
+    }
+    for sel in [
+        ProfileSelector::new().platform("8.3.27"),
+        ProfileSelector::new().platform("8.5"),
+        ProfileSelector::new().platform("8.5.0"),
+        ProfileSelector::new().platform("8.5.4"),
+        ProfileSelector::new().platform("8.6"),
+    ] {
+        if decoded.resolve(&sel).is_ok() {
+            return Err(format!(
+                "V8FB: бандл 8.5.1: селектор {sel:?} должен отвергаться"
+            ));
+        }
+    }
+    if decoded.to_bytes()? != bytes {
+        return Err("V8FB: round-trip бандла 8.5.1 не совпадает побайтно".into());
+    }
+    Ok((bytes, coverage))
 }
 
 /// Компиляция отдельного бандла только с профилем 8.5.4 (`platform-8.5.4`,
@@ -4254,27 +4933,19 @@ pub fn compile_bundle_85_from_data(
     let platform_range = profile.platform_range.clone();
     let bundle_range = PlatformRange::parse(&platform_range)
         .map_err(|e| format!("V8FB: platform_range бандла: {e}"))?;
-    let variants = vec![vec![(Vec::new(), profile.clone())]];
     let profiles = vec![profile];
     let (manifest_profiles, manifest_overlays, manifest_sections, raw_payload) =
         encode_profiles_layout(&profiles, &bundle_range)?;
-    let payload_sha256 = hash32(&raw_payload);
-    let bundle = CompiledBundle {
+    let manifest = Manifest {
         bundle_id,
         platform_range,
-        profiles,
-        variants,
-        payload_sha256,
-        overlay_count: manifest_overlays.len(),
-        section_count: manifest_sections.len(),
-        manifest_profiles,
-        manifest_overlays,
-        manifest_sections,
-        raw_payload,
+        profiles: manifest_profiles,
+        overlays: manifest_overlays,
+        sections: manifest_sections,
     };
-    let bytes = bundle.to_bytes()?;
+    let bytes = assemble_bundle(&manifest, &raw_payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 1 || decoded.overlay_count() != 0 {
+    if decoded.profiles()?.len() != 1 || decoded.overlay_count() != 0 {
         return Err("V8FB: после сборки бандла 8.5.4 ожидался 1 профиль без overlays".into());
     }
     if decoded.platform_range() != ">=8.5.4,<8.6" {
@@ -4332,7 +5003,7 @@ mod tests {
     }
 
     fn fixture_profile() -> PlatformProfile {
-        fixture_bundle().profiles()[0].clone()
+        fixture_bundle().profiles().unwrap()[0].clone()
     }
 
     fn manifest_profile(profile: &PlatformProfile) -> ManifestProfile {
@@ -4356,17 +5027,7 @@ mod tests {
         let mut payload = Vec::new();
         let mut sections = Vec::new();
         for (name, data) in sections_data {
-            let offset = payload.len() as u32;
-            let len = data.len() as u32;
-            let sha256 = hash32(&data);
-            payload.extend_from_slice(&data);
-            sections.push(ManifestSection {
-                owner: profile.id.clone(),
-                name: name.to_string(),
-                offset,
-                len,
-                sha256,
-            });
+            push_section(&mut payload, &mut sections, &profile.id, name, &data).unwrap();
         }
         let mut mp = manifest_profile(profile);
         mp.overlays = profile_overlays;
@@ -4403,8 +5064,8 @@ mod tests {
         configure: impl FnOnce(&mut ManifestProfile, &mut ManifestOverlay),
     ) -> Vec<u8> {
         let base = fixture_bundle();
-        let profile = base.profiles()[0].clone();
-        let mut payload = base.raw_payload.clone();
+        let profile = base.profiles().unwrap()[0].clone();
+        let mut payload = base.raw_payload.to_vec();
         let mut sections = base.manifest_sections.clone();
         let mut events = profile.events.clone();
         assert!(!events.contains_key("OverlayAddedEvent"));
@@ -4413,18 +5074,15 @@ mod tests {
             "11111111-2222-3333-4444-555555555555".into(),
         );
         let data = encode_string_map(&events).unwrap();
-        let offset = payload.len() as u32;
-        let len = data.len() as u32;
-        let sha256 = hash32(&data);
-        payload.extend_from_slice(&data);
         let overlay_id = "overlay-8.3.20-extra".to_string();
-        sections.push(ManifestSection {
-            owner: overlay_id.clone(),
-            name: SECTION_EVENTS.to_string(),
-            offset,
-            len,
-            sha256,
-        });
+        push_section(
+            &mut payload,
+            &mut sections,
+            &overlay_id,
+            SECTION_EVENTS,
+            &data,
+        )
+        .unwrap();
         let mut mp = base.manifest_profiles[0].clone();
         mp.overlays = vec![overlay_id.clone()];
         let mut ov = ManifestOverlay {
@@ -4455,29 +5113,16 @@ mod tests {
         let mut payload = Vec::new();
         let mut sections = Vec::new();
         for (name, data) in encode_profile_sections(base_profile).unwrap() {
-            let offset = payload.len() as u32;
-            let len = data.len() as u32;
-            let sha256 = hash32(&data);
-            payload.extend_from_slice(&data);
-            sections.push(ManifestSection {
-                owner: base_profile.id.clone(),
-                name: name.to_string(),
-                offset,
-                len,
-                sha256,
-            });
+            push_section(&mut payload, &mut sections, &base_profile.id, name, &data).unwrap();
         }
-        let offset = payload.len() as u32;
-        let len = overlay_oracle.len() as u32;
-        let sha256 = hash32(&overlay_oracle);
-        payload.extend_from_slice(&overlay_oracle);
-        sections.push(ManifestSection {
-            owner: overlay_id.to_string(),
-            name: SECTION_ORACLE_PROPS.to_string(),
-            offset,
-            len,
-            sha256,
-        });
+        push_section(
+            &mut payload,
+            &mut sections,
+            overlay_id,
+            SECTION_ORACLE_PROPS,
+            &overlay_oracle,
+        )
+        .unwrap();
         let mut mp = manifest_profile(base_profile);
         mp.overlays = vec![overlay_id.to_string()];
         let ov = ManifestOverlay {
@@ -4507,30 +5152,17 @@ mod tests {
         let mut payload = Vec::new();
         let mut sections = Vec::new();
         for (name, data) in encode_profile_sections(base_profile).unwrap() {
-            let offset = payload.len() as u32;
-            let len = data.len() as u32;
-            let sha256 = hash32(&data);
-            payload.extend_from_slice(&data);
-            sections.push(ManifestSection {
-                owner: base_profile.id.clone(),
-                name: name.to_string(),
-                offset,
-                len,
-                sha256,
-            });
+            push_section(&mut payload, &mut sections, &base_profile.id, name, &data).unwrap();
         }
         let events_data = encode_string_map(overlay_events).unwrap();
-        let offset = payload.len() as u32;
-        let len = events_data.len() as u32;
-        let sha256 = hash32(&events_data);
-        payload.extend_from_slice(&events_data);
-        sections.push(ManifestSection {
-            owner: overlay_id.to_string(),
-            name: SECTION_EVENTS.to_string(),
-            offset,
-            len,
-            sha256,
-        });
+        push_section(
+            &mut payload,
+            &mut sections,
+            overlay_id,
+            SECTION_EVENTS,
+            &events_data,
+        )
+        .unwrap();
         let mut mp = manifest_profile(base_profile);
         mp.overlays = vec![overlay_id.to_string()];
         let ov = ManifestOverlay {
@@ -4556,7 +5188,7 @@ mod tests {
     fn loads_fixture_bundle_and_resolves_profile() {
         let bundle = CompiledBundle::load_file(fixture_path()).unwrap();
         assert_eq!(bundle.bundle_id(), "platform-8.3.20");
-        assert_eq!(bundle.profiles().len(), 1);
+        assert_eq!(bundle.profiles().unwrap().len(), 1);
         let profile = bundle
             .resolve(
                 &ProfileSelector::new()
@@ -4611,8 +5243,9 @@ mod tests {
         assert!(CompiledBundle::from_bytes(&bad_payload).is_err());
 
         let mut bad_version = bytes;
-        bad_version[4] = 2;
-        assert!(CompiledBundle::from_bytes(&bad_version).is_err());
+        bad_version[4..6].copy_from_slice(&3u16.to_le_bytes());
+        let err = CompiledBundle::from_bytes(&bad_version).unwrap_err();
+        assert!(err.contains("версия формата"), "{err}");
     }
 
     #[test]
@@ -4623,10 +5256,13 @@ mod tests {
         assert_eq!(reencoded, bytes, "to_bytes должен сохранять полные байты");
         let second = CompiledBundle::from_bytes(&reencoded).unwrap();
         assert_eq!(bundle.bundle_id(), second.bundle_id());
-        assert_eq!(bundle.profiles().len(), second.profiles().len());
         assert_eq!(
-            bundle.profiles(),
-            second.profiles(),
+            bundle.profiles().unwrap().len(),
+            second.profiles().unwrap().len()
+        );
+        assert_eq!(
+            bundle.profiles().unwrap(),
+            second.profiles().unwrap(),
             "профили должны совпадать полностью"
         );
         assert_eq!(bundle.payload_sha256(), second.payload_sha256());
@@ -4656,7 +5292,7 @@ mod tests {
         let second = CompiledBundle::from_bytes(&reencoded).unwrap();
         assert_eq!(second.overlay_count(), 1);
         assert_eq!(second.section_count(), bundle.section_count());
-        assert_eq!(second.profiles(), bundle.profiles());
+        assert_eq!(second.profiles().unwrap(), bundle.profiles().unwrap());
         assert_eq!(second.bundle_id(), bundle.bundle_id());
     }
 
@@ -4863,30 +5499,24 @@ mod tests {
         let mut payload = Vec::new();
         let mut sections = Vec::new();
         for (section_name, section_data) in encode_profile_sections(&base).unwrap() {
-            let offset = payload.len() as u32;
-            let len = section_data.len() as u32;
-            let sha256 = hash32(&section_data);
-            payload.extend_from_slice(&section_data);
-            sections.push(ManifestSection {
-                owner: base.id.clone(),
-                name: section_name.to_string(),
-                offset,
-                len,
-                sha256,
-            });
+            push_section(
+                &mut payload,
+                &mut sections,
+                &base.id,
+                section_name,
+                &section_data,
+            )
+            .unwrap();
         }
         let events_data = encode_string_map(&bad.events).unwrap();
-        let offset = payload.len() as u32;
-        let len = events_data.len() as u32;
-        let sha256 = hash32(&events_data);
-        payload.extend_from_slice(&events_data);
-        sections.push(ManifestSection {
-            owner: "overlay-events-changed".to_string(),
-            name: SECTION_EVENTS.to_string(),
-            offset,
-            len,
-            sha256,
-        });
+        push_section(
+            &mut payload,
+            &mut sections,
+            "overlay-events-changed",
+            SECTION_EVENTS,
+            &events_data,
+        )
+        .unwrap();
         let mut mp = manifest_profile(&base);
         mp.overlays = vec!["overlay-events-changed".into()];
         let manifest = Manifest {
@@ -5175,13 +5805,16 @@ mod tests {
         let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
         assert!(err.contains("platform_range"), "{err}");
 
-        let mut bundle = fixture_bundle();
         let mut invalid = base.clone();
         invalid.format = "4/50".into();
         invalid.layout.form_format = 4;
         invalid.layout.form_layout = 50;
-        bundle.profiles = vec![invalid];
-        let err = bundle.resolve_default().unwrap_err();
+        let sections = encode_profile_sections(&invalid).unwrap();
+        let bytes = bundle_from_sections(&invalid, sections, Vec::new(), Vec::new());
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("4/50"), "{err}");
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
         assert!(err.contains("4/50"), "{err}");
     }
 
@@ -5214,6 +5847,7 @@ mod tests {
     #[test]
     fn rejects_manifest_and_section_sha_mismatches_and_truncation() {
         let bytes = fixture_bytes();
+        let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
         let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
         let payload_start = HEADER_LEN + manifest_len;
 
@@ -5263,18 +5897,19 @@ mod tests {
         let manifest_body = &manifest_raw[..manifest_raw.len() - 32];
         let mut body_with_tail = manifest_body.to_vec();
         body_with_tail.push(0);
-        let err = decode_manifest(&body_with_tail).unwrap_err();
+        let err = decode_manifest(&body_with_tail, version).unwrap_err();
         assert!(err.contains("лишние"), "{err}");
     }
 
     #[test]
     fn rejects_overlapping_or_unknown_sections_and_manifest_version() {
         let bytes = fixture_bytes();
+        let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
         let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
         let manifest_raw = &bytes[HEADER_LEN..HEADER_LEN + manifest_len];
         let manifest_body = &manifest_raw[..manifest_raw.len() - 32];
         let payload = &bytes[HEADER_LEN + manifest_len..];
-        let manifest = decode_manifest(manifest_body).unwrap();
+        let manifest = decode_manifest(manifest_body, version).unwrap();
 
         let events = manifest
             .sections
@@ -5291,6 +5926,8 @@ mod tests {
         std_pictures.offset = events.offset;
         std_pictures.len = events.len;
         std_pictures.sha256 = events.sha256;
+        std_pictures.encoding = events.encoding;
+        std_pictures.raw_len = events.raw_len;
         let overlap_bytes = assemble_bundle(&overlap, payload).unwrap();
         let err = CompiledBundle::from_bytes(&overlap_bytes).unwrap_err();
         assert!(err.contains("перекрываются"), "{err}");
@@ -5302,6 +5939,8 @@ mod tests {
             offset: payload.len() as u32,
             len: 0,
             sha256: hash32(&[]),
+            encoding: SECTION_ENCODING_RAW,
+            raw_len: 0,
         });
         let unknown_bytes = assemble_bundle(&unknown, payload).unwrap();
         let err = CompiledBundle::from_bytes(&unknown_bytes).unwrap_err();
@@ -5309,7 +5948,7 @@ mod tests {
 
         // Неподдерживаемая версия manifest с корректной контрольной суммой.
         let mut bad_version_body = manifest_body.to_vec();
-        bad_version_body[0..2].copy_from_slice(&2u16.to_le_bytes());
+        bad_version_body[0..2].copy_from_slice(&3u16.to_le_bytes());
         let mut bad_manifest = bad_version_body.clone();
         bad_manifest.extend_from_slice(&hash32(&bad_version_body));
         let mut bad_bytes = bytes[..HEADER_LEN].to_vec();
@@ -5469,9 +6108,11 @@ mod tests {
         let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
         assert!(err.contains("platform_version_patch"), "{err}");
 
-        let mut bundle = fixture_bundle();
-        bundle.profiles = vec![bad_major];
-        let err = bundle.resolve_default().unwrap_err();
+        let sections = encode_profile_sections(&bad_major).unwrap();
+        let bytes = bundle_from_sections(&bad_major, sections, Vec::new(), Vec::new());
+        assert!(CompiledBundle::from_bytes(&bytes).is_err());
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
         assert!(err.contains("версия контейнера"), "{err}");
     }
 
@@ -5892,5 +6533,1494 @@ mod tests {
             "platform-8.3.20"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn repo_path(rel: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+    }
+
+    fn duplicate_templates_section(profile: &PlatformProfile) -> Vec<u8> {
+        let tpl_node = profile.templates["FormHead"].clone();
+        let mut data = Vec::new();
+        put_usize(&mut data, 2, "count").unwrap();
+        put_str(&mut data, "FormHead").unwrap();
+        put_node(&mut data, &tpl_node).unwrap();
+        put_str(&mut data, "FormHead").unwrap();
+        put_node(&mut data, &tpl_node).unwrap();
+        data
+    }
+
+    #[test]
+    fn lazy_resolve_matches_strict_for_range_and_combined_fixtures() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "profiles/platform-range-8.3.20-8.3.27.v8fb",
+                &["8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27"],
+            ),
+            (
+                "tests/fixtures/platform-range-8.3.20-8.5.v8fb",
+                &[
+                    "8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27", "8.5.1", "8.5.4",
+                ],
+            ),
+        ];
+        for (rel, platforms) in cases {
+            let bytes = std::fs::read(repo_path(rel)).unwrap();
+            let strict = CompiledBundle::from_bytes(&bytes).unwrap();
+            let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+            assert_eq!(lazy.profile_count(), strict.profile_count(), "{rel}");
+            assert_eq!(
+                lazy.resolved_variant_count(),
+                strict.resolved_variant_count(),
+                "{rel}"
+            );
+            for platform in *platforms {
+                let selector = ProfileSelector::new().platform(*platform);
+                let strict_profile = strict.resolve(&selector).unwrap();
+                let lazy_profile = lazy.resolve(&selector).unwrap();
+                assert_eq!(lazy_profile, strict_profile, "{rel} @ {platform}");
+                let again = lazy.resolve(&selector).unwrap();
+                assert!(
+                    std::ptr::eq(lazy_profile, again),
+                    "{rel} @ {platform}: resolve должен кэшировать профиль"
+                );
+            }
+            assert_eq!(
+                lazy.profiles().unwrap(),
+                strict.profiles().unwrap(),
+                "{rel}: базовые профили"
+            );
+            assert_eq!(
+                lazy.resolved_variants().unwrap(),
+                strict.resolved_variants().unwrap(),
+                "{rel}: resolved-варианты"
+            );
+        }
+    }
+
+    #[test]
+    fn lazy_load_defers_corrupt_content_until_selected_or_validated() {
+        let first = fixture_profile();
+        let mut second = first.clone();
+        second.id = "platform-8.3.21".into();
+        second.platform = "8.3.21".into();
+        second.platform_range = ">=8.3.21,<8.3.22".into();
+        second.xml_schema = "2.14".into();
+        second.compat = vec!["8.3.21".into()];
+        second.layout.platform_version = "80321".into();
+        let mut second_sections = encode_profile_sections(&second).unwrap();
+        let duplicate = duplicate_templates_section(&second);
+        for (name, data) in &mut second_sections {
+            if *name == SECTION_TEMPLATES {
+                *data = duplicate.clone();
+            }
+        }
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (owner, data_sections) in [
+            (&first.id, encode_profile_sections(&first).unwrap()),
+            (&second.id, second_sections),
+        ] {
+            for (name, data) in data_sections {
+                push_section(&mut payload, &mut sections, owner, name, &data).unwrap();
+            }
+        }
+        let manifest = Manifest {
+            bundle_id: "lazy-corrupt-second".into(),
+            platform_range: ">=8.3.20,<8.3.22".into(),
+            profiles: vec![manifest_profile(&first), manifest_profile(&second)],
+            overlays: Vec::new(),
+            sections,
+        };
+        let bytes = assemble_bundle(&manifest, &payload).unwrap();
+
+        // Строгий from_bytes ловит битое содержимое сразу.
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("дублирующийся ключ"), "{err}");
+
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        // Невыбранный битый профиль не декодируется.
+        let p20 = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.20"))
+            .unwrap();
+        assert_eq!(p20.id, "platform-8.3.20");
+        // Ошибка проявляется при выборе битого профиля и в validate_all.
+        let err = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.21"))
+            .unwrap_err();
+        assert!(err.contains("дублирующийся ключ"), "{err}");
+        let err = lazy.validate_all().unwrap_err();
+        assert!(err.contains("дублирующийся ключ"), "{err}");
+        let err_again = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.21"))
+            .unwrap_err();
+        assert_eq!(err, err_again, "ошибка слота должна кэшироваться");
+
+        // Битый overlay: lazy-загрузка проходит, ошибка — на resolve/validate_all.
+        let base = fixture_profile();
+        let (name, _) = base.events.iter().next().expect("events непуст");
+        let mut events = base.events.clone();
+        assert!(events.remove(name).is_some());
+        let bytes = bundle_with_events_overlay(&base, &events, "overlay-events-dropped");
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("удаляет событие"), "{err}");
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
+        assert!(err.contains("удаляет событие"), "{err}");
+        let err = lazy.validate_all().unwrap_err();
+        assert!(err.contains("удаляет событие"), "{err}");
+    }
+
+    #[test]
+    fn lazy_load_rejects_structural_errors_immediately() {
+        let bytes = fixture_bytes();
+
+        let mut bad_magic = bytes.clone();
+        bad_magic[..4].copy_from_slice(b"XXXX");
+        let err = CompiledBundle::from_bytes_lazy(&bad_magic).unwrap_err();
+        assert!(err.contains("неверный magic"), "{err}");
+
+        let mut bad_payload = bytes;
+        let last = bad_payload.len() - 1;
+        bad_payload[last] ^= 0xff;
+        let err = CompiledBundle::from_bytes_lazy(&bad_payload).unwrap_err();
+        assert!(err.contains("payload"), "{err}");
+
+        // Отсутствие обязательной секции проверяется уже при lazy-загрузке.
+        let profile = fixture_profile();
+        let sections: Vec<_> = encode_profile_sections(&profile)
+            .unwrap()
+            .into_iter()
+            .filter(|(name, _)| *name != SECTION_EVENTS)
+            .collect();
+        let bytes = bundle_from_sections(&profile, sections, Vec::new(), Vec::new());
+        let err = CompiledBundle::from_bytes_lazy(&bytes).unwrap_err();
+        assert!(err.contains("нет секции 'events'"), "{err}");
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("нет секции 'events'"), "{err}");
+    }
+
+    #[test]
+    fn lazy_bundle_supports_clone_debug_and_load_file_lazy() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<CompiledBundle>();
+
+        let path = repo_path("profiles/platform-range-8.3.20-8.3.27.v8fb");
+        let lazy = CompiledBundle::load_file_lazy(&path).unwrap();
+        let debug_before = format!("{lazy:?}");
+        assert!(
+            debug_before.contains("platform-range-8.3.20-8.3.28"),
+            "{debug_before}"
+        );
+        let cloned_before = lazy.clone();
+        let selector = ProfileSelector::new().platform("8.3.27");
+        let resolved = lazy.resolve(&selector).unwrap();
+        assert_eq!(resolved.id, "platform-8.3.23+platform-8.3.27-overlay");
+        let cloned_after = lazy.clone();
+        let debug_after = format!("{cloned_after:?}");
+        assert!(
+            debug_after.contains("platform-range-8.3.20-8.3.28"),
+            "{debug_after}"
+        );
+        assert_eq!(cloned_before.resolve(&selector).unwrap(), resolved);
+        assert_eq!(cloned_after.resolve(&selector).unwrap(), resolved);
+    }
+
+    fn v1_fixture_path() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("platform-8.3.20-v1.v8fb")
+    }
+
+    fn stored_sections(
+        sections: Vec<(&'static str, Vec<u8>)>,
+    ) -> Vec<(&'static str, Vec<u8>, u8, u32)> {
+        sections
+            .into_iter()
+            .map(|(name, data)| {
+                let (stored, encoding, raw_len) = encode_section_payload(&data).unwrap();
+                (name, stored, encoding, raw_len)
+            })
+            .collect()
+    }
+
+    fn bundle_from_stored_sections(
+        profile: &PlatformProfile,
+        stored: Vec<(&'static str, Vec<u8>, u8, u32)>,
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, stored, encoding, raw_len) in stored {
+            let offset = payload.len() as u32;
+            let len = stored.len() as u32;
+            let sha256 = hash32(&stored);
+            payload.extend_from_slice(&stored);
+            sections.push(ManifestSection {
+                owner: profile.id.clone(),
+                name: name.to_string(),
+                offset,
+                len,
+                sha256,
+                encoding,
+                raw_len,
+            });
+        }
+        let manifest = Manifest {
+            bundle_id: profile.id.clone(),
+            platform_range: profile.platform_range.clone(),
+            profiles: vec![manifest_profile(profile)],
+            overlays: Vec::new(),
+            sections,
+        };
+        assemble_bundle(&manifest, &payload).unwrap()
+    }
+
+    fn section_mut<'a>(
+        stored: &'a mut [(&'static str, Vec<u8>, u8, u32)],
+        name: &str,
+    ) -> &'a mut (&'static str, Vec<u8>, u8, u32) {
+        stored
+            .iter_mut()
+            .find(|(n, _, _, _)| *n == name)
+            .unwrap_or_else(|| panic!("нет секции {name}"))
+    }
+
+    #[test]
+    fn v2_fixture_uses_version_2_raw_and_deflate_sections_and_roundtrips() {
+        let bytes = fixture_bytes();
+        assert_eq!(&bytes[..4], b"V8FB");
+        assert_eq!(FORMAT_VERSION, 2);
+        assert_eq!(MANIFEST_VERSION, 2);
+        assert_eq!(
+            u16::from_le_bytes(bytes[4..6].try_into().unwrap()),
+            FORMAT_VERSION
+        );
+        let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+        let manifest_raw = &bytes[HEADER_LEN..HEADER_LEN + manifest_len];
+        let (manifest_body, checksum) = manifest_raw.split_at(manifest_raw.len() - 32);
+        assert_eq!(hash32(manifest_body), checksum);
+        assert_eq!(
+            u16::from_le_bytes(manifest_body[0..2].try_into().unwrap()),
+            MANIFEST_VERSION
+        );
+        let payload = &bytes[HEADER_LEN + manifest_len..];
+        let manifest = decode_manifest(manifest_body, FORMAT_VERSION).unwrap();
+        let mut saw_deflate = false;
+        for section in &manifest.sections {
+            let start = section.offset as usize;
+            let end = start + section.len as usize;
+            let stored = &payload[start..end];
+            assert_eq!(hash32(stored), section.sha256);
+            assert!(section.raw_len as usize <= MAX_SECTION_RAW_LEN);
+            match section.encoding {
+                SECTION_ENCODING_RAW => {
+                    assert_eq!(section.raw_len as usize, stored.len());
+                }
+                SECTION_ENCODING_DEFLATE => {
+                    saw_deflate = true;
+                    assert!(section.raw_len as usize > stored.len());
+                }
+                other => panic!("неизвестный encoding {other}"),
+            }
+        }
+        assert!(saw_deflate, "в v2-бандле должна быть deflate-секция");
+
+        let bundle = CompiledBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(bundle.format_version, FORMAT_VERSION);
+        assert_eq!(bundle.to_bytes().unwrap(), bytes);
+    }
+
+    #[test]
+    fn mixed_raw_and_deflate_sections_bundle_roundtrips() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+        let events_data = original
+            .iter()
+            .find(|(name, _)| *name == SECTION_EVENTS)
+            .map(|(_, data)| data.clone())
+            .unwrap();
+        let mut stored = stored_sections(original);
+        // Принудительно оставляем events raw, остальные секции сжимаем.
+        {
+            let (_, bytes, encoding, raw_len) = section_mut(&mut stored, SECTION_EVENTS);
+            *bytes = events_data.clone();
+            *encoding = SECTION_ENCODING_RAW;
+            *raw_len = events_data.len() as u32;
+        }
+        assert!(
+            stored
+                .iter()
+                .any(|(_, _, enc, _)| *enc == SECTION_ENCODING_RAW)
+        );
+        assert!(
+            stored
+                .iter()
+                .any(|(_, _, enc, _)| *enc == SECTION_ENCODING_DEFLATE)
+        );
+        let bytes = bundle_from_stored_sections(&profile, stored);
+        let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+        let manifest_raw = &bytes[HEADER_LEN..HEADER_LEN + manifest_len];
+        let (manifest_body, _) = manifest_raw.split_at(manifest_raw.len() - 32);
+        let manifest = decode_manifest(manifest_body, FORMAT_VERSION).unwrap();
+        assert!(
+            manifest
+                .sections
+                .iter()
+                .any(|s| s.encoding == SECTION_ENCODING_RAW)
+        );
+        assert!(
+            manifest
+                .sections
+                .iter()
+                .any(|s| s.encoding == SECTION_ENCODING_DEFLATE)
+        );
+        let bundle = CompiledBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(*bundle.profiles().unwrap()[0], profile);
+        assert_eq!(bundle.to_bytes().unwrap(), bytes);
+    }
+
+    #[test]
+    fn section_encoding_roundtrips_deflate_and_raw() {
+        let compressible = b"abcabcabc".repeat(1000);
+        let (stored, encoding, raw_len) = encode_section_payload(&compressible).unwrap();
+        assert_eq!(encoding, SECTION_ENCODING_DEFLATE);
+        assert_eq!(raw_len as usize, compressible.len());
+        assert!(stored.len() < compressible.len());
+        let section = ManifestSection {
+            owner: "o".into(),
+            name: "n".into(),
+            offset: 0,
+            len: stored.len() as u32,
+            sha256: hash32(&stored),
+            encoding,
+            raw_len,
+        };
+        assert_eq!(
+            decode_section_payload(&section, &stored).unwrap().as_ref(),
+            compressible.as_slice()
+        );
+
+        let mut incompressible = Vec::new();
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for _ in 0..4096 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            incompressible.push((state >> 33) as u8);
+        }
+        let (stored, encoding, raw_len) = encode_section_payload(&incompressible).unwrap();
+        assert_eq!(encoding, SECTION_ENCODING_RAW);
+        assert_eq!(raw_len as usize, incompressible.len());
+        assert_eq!(stored, incompressible);
+        let section = ManifestSection {
+            owner: "o".into(),
+            name: "n".into(),
+            offset: 0,
+            len: stored.len() as u32,
+            sha256: hash32(&stored),
+            encoding,
+            raw_len,
+        };
+        assert_eq!(
+            decode_section_payload(&section, &stored).unwrap().as_ref(),
+            incompressible.as_slice()
+        );
+    }
+
+    #[test]
+    fn v1_fixture_loads_resolves_validates_and_to_bytes_keeps_v1() {
+        let v1_bytes = std::fs::read(v1_fixture_path()).unwrap();
+        assert_eq!(
+            u16::from_le_bytes(v1_bytes[4..6].try_into().unwrap()),
+            FORMAT_VERSION_V1
+        );
+        let manifest_len = u32::from_le_bytes(v1_bytes[6..10].try_into().unwrap()) as usize;
+        let manifest_raw = &v1_bytes[HEADER_LEN..HEADER_LEN + manifest_len];
+        let (manifest_body, _) = manifest_raw.split_at(manifest_raw.len() - 32);
+        assert_eq!(
+            u16::from_le_bytes(manifest_body[0..2].try_into().unwrap()),
+            MANIFEST_VERSION_V1
+        );
+        let payload = &v1_bytes[HEADER_LEN + manifest_len..];
+        assert_eq!(&v1_bytes[14..46], hash32(payload));
+
+        let v1 = CompiledBundle::from_bytes(&v1_bytes).unwrap();
+        assert_eq!(v1.format_version, FORMAT_VERSION_V1);
+        let lazy = CompiledBundle::from_bytes_lazy(&v1_bytes).unwrap();
+        lazy.validate_all().unwrap();
+        assert_eq!(lazy.to_bytes().unwrap(), v1_bytes);
+        assert_eq!(v1.to_bytes().unwrap(), v1_bytes);
+
+        let selector = ProfileSelector::new()
+            .platform("8.3.20")
+            .format("4/49")
+            .xml_schema("2.13")
+            .compat("8.3.20");
+        let p_v1 = v1.resolve(&selector).unwrap();
+        assert_eq!(p_v1.id, "platform-8.3.20");
+        assert_eq!(p_v1.oracle_props.len(), 65);
+        assert_eq!(
+            p_v1.oracle_props.values().map(HashMap::len).sum::<usize>(),
+            2272
+        );
+
+        let v2 = CompiledBundle::from_bytes(&fixture_bytes()).unwrap();
+        assert_eq!(
+            v1.profiles().unwrap(),
+            v2.profiles().unwrap(),
+            "профили v1 и v2 должны декодироваться одинаково"
+        );
+        assert_eq!(
+            v1.resolve(&selector).unwrap(),
+            v2.resolve(&selector).unwrap()
+        );
+        assert_eq!(
+            v1.payload_sha256(),
+            hash32(&v1_bytes[HEADER_LEN + manifest_len..])
+        );
+    }
+
+    #[test]
+    fn v2_corrupt_deflate_wrong_raw_len_truncation_and_zip_bomb_fail() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+
+        // Битый deflate: валидные sha/structure, ошибка при распаковке.
+        let mut stored = stored_sections(original.clone());
+        {
+            let (_, bytes, encoding, _) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            assert_eq!(*encoding, SECTION_ENCODING_DEFLATE);
+            bytes[0] ^= 0xff;
+        }
+        let corrupt = bundle_from_stored_sections(&profile, stored);
+        assert!(CompiledBundle::from_bytes_lazy(&corrupt).is_ok());
+        let err = CompiledBundle::from_bytes(&corrupt).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let lazy = CompiledBundle::from_bytes_lazy(&corrupt).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+
+        // Усечённый deflate-поток.
+        let mut stored = stored_sections(original.clone());
+        {
+            let (_, bytes, _, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            let new_len = bytes.len() / 2;
+            bytes.truncate(new_len);
+            assert!(*raw_len > new_len as u32);
+        }
+        let truncated = bundle_from_stored_sections(&profile, stored);
+        assert!(CompiledBundle::from_bytes_lazy(&truncated).is_ok());
+        let err = CompiledBundle::from_bytes(&truncated).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+
+        // raw_len меньше фактического (take(raw_len+1) ловит превышение).
+        let mut stored = stored_sections(original.clone());
+        {
+            let (_, bytes, _, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            let compressed = bytes.clone();
+            let original_raw_len = *raw_len;
+            *raw_len = 10;
+            assert!(original_raw_len > *raw_len);
+            assert!(!compressed.is_empty());
+        }
+        let too_small = bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes(&too_small).unwrap_err();
+        assert!(err.contains("raw_len"), "{err}");
+
+        // raw_len больше фактического.
+        let mut stored = stored_sections(original.clone());
+        {
+            let (_, _, _, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            *raw_len += 1;
+        }
+        let too_large = bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes(&too_large).unwrap_err();
+        assert!(err.contains("raw_len"), "{err}");
+
+        // encoding=raw с raw_len != len отвергается при разборе manifest.
+        let mut stored = stored_sections(original.clone());
+        {
+            let data = original
+                .iter()
+                .find(|(name, _)| *name == SECTION_EVENTS)
+                .map(|(_, data)| data.clone())
+                .unwrap();
+            let (_, stored_data, encoding, raw_len) = section_mut(&mut stored, SECTION_EVENTS);
+            *stored_data = data.clone();
+            *encoding = SECTION_ENCODING_RAW;
+            *raw_len = data.len() as u32;
+        }
+        // Явно портим raw_len у raw-секции.
+        {
+            let (_, _, _, raw_len) = section_mut(&mut stored, SECTION_EVENTS);
+            *raw_len += 1;
+        }
+        let bad_raw_len = bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes_lazy(&bad_raw_len).unwrap_err();
+        assert!(
+            err.contains("raw_len") && err.contains("encoding=raw"),
+            "{err}"
+        );
+
+        // Неизвестный encoding отвергается при разборе manifest.
+        let mut stored = stored_sections(original.clone());
+        {
+            let (_, _, encoding, _) = section_mut(&mut stored, SECTION_EVENTS);
+            *encoding = 2;
+        }
+        let bad_encoding = bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes_lazy(&bad_encoding).unwrap_err();
+        assert!(err.contains("encoding"), "{err}");
+
+        // Zip-bomb: raw_len сверх лимита отвергается до распаковки.
+        let mut stored = stored_sections(original);
+        {
+            let (_, _, _, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            *raw_len = MAX_SECTION_RAW_LEN as u32 + 1;
+        }
+        let bomb = bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes_lazy(&bomb).unwrap_err();
+        assert!(err.contains("raw_len") && err.contains("zip-bomb"), "{err}");
+        let err = CompiledBundle::from_bytes(&bomb).unwrap_err();
+        assert!(err.contains("raw_len") && err.contains("zip-bomb"), "{err}");
+    }
+
+    #[test]
+    fn lazy_v2_does_not_decode_unselected_profile_but_strict_does() {
+        let first = fixture_profile();
+        let mut second = first.clone();
+        second.id = "platform-8.3.21".into();
+        second.platform = "8.3.21".into();
+        second.platform_range = ">=8.3.21,<8.3.22".into();
+        second.xml_schema = "2.14".into();
+        second.compat = vec!["8.3.21".into()];
+        second.layout.platform_version = "80321".into();
+
+        let first_sections = stored_sections(encode_profile_sections(&first).unwrap());
+        let mut second_sections = stored_sections(encode_profile_sections(&second).unwrap());
+        {
+            let (_, bytes, encoding, _) = section_mut(&mut second_sections, SECTION_ORACLE_PROPS);
+            assert_eq!(*encoding, SECTION_ENCODING_DEFLATE);
+            bytes[0] ^= 0xff;
+        }
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (owner, data_sections) in [(&first.id, first_sections), (&second.id, second_sections)] {
+            for (name, stored, encoding, raw_len) in data_sections {
+                let offset = payload.len() as u32;
+                let len = stored.len() as u32;
+                let sha256 = hash32(&stored);
+                payload.extend_from_slice(&stored);
+                sections.push(ManifestSection {
+                    owner: owner.clone(),
+                    name: name.to_string(),
+                    offset,
+                    len,
+                    sha256,
+                    encoding,
+                    raw_len,
+                });
+            }
+        }
+        let manifest = Manifest {
+            bundle_id: "lazy-v2-corrupt-second".into(),
+            platform_range: ">=8.3.20,<8.3.22".into(),
+            profiles: vec![manifest_profile(&first), manifest_profile(&second)],
+            overlays: Vec::new(),
+            sections,
+        };
+        let bytes = assemble_bundle(&manifest, &payload).unwrap();
+
+        // Строгий from_bytes распаковывает всё и ловит битый deflate сразу.
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        // Невыбранный битый профиль не распаковывается.
+        let p20 = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.20"))
+            .unwrap();
+        assert_eq!(p20.id, "platform-8.3.20");
+        assert_eq!(p20.oracle_props.len(), 65);
+        // Ошибка проявляется при выборе битого профиля и в validate_all.
+        let err = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.21"))
+            .unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = lazy.validate_all().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        // to_bytes валидирует все варианты, поэтому тоже обязан вернуть ошибку.
+        let err = lazy.to_bytes().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn overlay_v2_roundtrips_and_resolves_deflate_sections() {
+        let bytes = overlay_bundle_with(|_, _| {});
+        assert_eq!(
+            u16::from_le_bytes(bytes[4..6].try_into().unwrap()),
+            FORMAT_VERSION
+        );
+        let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+        let manifest_raw = &bytes[HEADER_LEN..HEADER_LEN + manifest_len];
+        let (manifest_body, _) = manifest_raw.split_at(manifest_raw.len() - 32);
+        let manifest = decode_manifest(manifest_body, FORMAT_VERSION).unwrap();
+        assert!(
+            manifest
+                .sections
+                .iter()
+                .any(|s| s.encoding == SECTION_ENCODING_DEFLATE)
+        );
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let resolved = lazy.resolve_default().unwrap();
+        assert_eq!(
+            resolved.events.get("OverlayAddedEvent").map(String::as_str),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+        assert_eq!(lazy.to_bytes().unwrap(), bytes);
+    }
+
+    fn manifest_from_bytes(bytes: &[u8]) -> (u16, Manifest) {
+        let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
+        let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+        let manifest_raw = &bytes[HEADER_LEN..HEADER_LEN + manifest_len];
+        let (manifest_body, _) = manifest_raw.split_at(manifest_raw.len() - 32);
+        (version, decode_manifest(manifest_body, version).unwrap())
+    }
+
+    fn payload_of(bytes: &[u8]) -> &[u8] {
+        let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+        &bytes[HEADER_LEN + manifest_len..]
+    }
+
+    fn push_stored_section(
+        payload: &mut Vec<u8>,
+        sections: &mut Vec<ManifestSection>,
+        owner: &str,
+        name: &str,
+        stored: &[u8],
+        encoding: u8,
+        raw_len: u32,
+    ) {
+        let offset = payload.len() as u32;
+        let len = stored.len() as u32;
+        let sha256 = hash32(stored);
+        payload.extend_from_slice(stored);
+        sections.push(ManifestSection {
+            owner: owner.to_string(),
+            name: name.to_string(),
+            offset,
+            len,
+            sha256,
+            encoding,
+            raw_len,
+        });
+    }
+
+    fn shared_bundle_from_sections(
+        profile: &PlatformProfile,
+        sections_data: Vec<(&'static str, Vec<u8>)>,
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, data) in sections_data {
+            push_section(&mut payload, &mut sections, SHARED_OWNER, name, &data).unwrap();
+        }
+        let manifest = Manifest {
+            bundle_id: profile.id.clone(),
+            platform_range: profile.platform_range.clone(),
+            profiles: vec![manifest_profile(profile)],
+            overlays: Vec::new(),
+            sections,
+        };
+        assemble_bundle(&manifest, &payload).unwrap()
+    }
+
+    fn shared_bundle_from_stored_sections(
+        profile: &PlatformProfile,
+        stored: Vec<(&'static str, Vec<u8>, u8, u32)>,
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, bytes, encoding, raw_len) in stored {
+            push_stored_section(
+                &mut payload,
+                &mut sections,
+                SHARED_OWNER,
+                name,
+                &bytes,
+                encoding,
+                raw_len,
+            );
+        }
+        let manifest = Manifest {
+            bundle_id: profile.id.clone(),
+            platform_range: profile.platform_range.clone(),
+            profiles: vec![manifest_profile(profile)],
+            overlays: Vec::new(),
+            sections,
+        };
+        assemble_bundle(&manifest, &payload).unwrap()
+    }
+
+    #[test]
+    fn range_and_combined_fixtures_use_shared_sections() {
+        let expected_shared = [
+            SECTION_ITEM_META,
+            SECTION_CONTEXTS,
+            SECTION_COLOR_MAPS,
+            SECTION_EVENTS,
+            SECTION_STD_PICTURES,
+            SECTION_STD_COMMANDS,
+            SECTION_ATTRS_SETTINGS,
+        ];
+        for rel in [
+            "profiles/platform-range-8.3.20-8.3.27.v8fb",
+            "tests/fixtures/platform-range-8.3.20-8.5.v8fb",
+        ] {
+            let bytes = std::fs::read(repo_path(rel)).unwrap();
+            let (version, manifest) = manifest_from_bytes(&bytes);
+            assert_eq!(version, FORMAT_VERSION, "{rel}");
+            let payload = payload_of(&bytes);
+            let shared_names: Vec<&str> = manifest
+                .sections
+                .iter()
+                .filter(|section| section.owner == SHARED_OWNER)
+                .map(|section| section.name.as_str())
+                .collect();
+            let unique: BTreeSet<&str> = shared_names.iter().copied().collect();
+            assert_eq!(
+                unique.len(),
+                shared_names.len(),
+                "{rel}: shared имена уникальны"
+            );
+            for name in expected_shared {
+                assert!(unique.contains(name), "{rel}: нет shared-секции '{name}'");
+            }
+            let mut shared_raw: HashMap<&str, Vec<u8>> = HashMap::new();
+            for section in manifest
+                .sections
+                .iter()
+                .filter(|section| section.owner == SHARED_OWNER)
+            {
+                let stored = &payload
+                    [section.offset as usize..section.offset as usize + section.len as usize];
+                let raw = decode_section_payload(section, stored).unwrap();
+                shared_raw.insert(section.name.as_str(), raw.into_owned());
+            }
+            let base_ids: BTreeSet<&str> =
+                manifest.profiles.iter().map(|p| p.id.as_str()).collect();
+            for section in &manifest.sections {
+                if !base_ids.contains(section.owner.as_str()) {
+                    continue;
+                }
+                let Some(shared) = shared_raw.get(section.name.as_str()) else {
+                    continue;
+                };
+                let stored = &payload
+                    [section.offset as usize..section.offset as usize + section.len as usize];
+                let raw = decode_section_payload(section, stored).unwrap();
+                assert_ne!(
+                    raw.as_ref(),
+                    shared.as_slice(),
+                    "{rel}: секция {}:{} дублирует shared '{}'",
+                    section.owner,
+                    section.name,
+                    section.name
+                );
+            }
+            let strict = CompiledBundle::from_bytes(&bytes).unwrap();
+            let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+            assert_eq!(
+                lazy.section_count(),
+                manifest.sections.len(),
+                "{rel}: section_count включает shared"
+            );
+            assert_eq!(
+                lazy.resolved_variants().unwrap(),
+                strict.resolved_variants().unwrap(),
+                "{rel}: strict/lazy"
+            );
+            assert_eq!(strict.to_bytes().unwrap(), bytes, "{rel}: round-trip");
+        }
+    }
+
+    #[test]
+    fn logical_sections_dedup_shared_and_keep_overlays_owner_specific() {
+        let groups = [
+            LogicalSectionGroup::base(
+                "p1",
+                vec![
+                    (SECTION_EVENTS, b"shared-events".to_vec()),
+                    (SECTION_CONTEXTS, b"p1-contexts".to_vec()),
+                ],
+            ),
+            LogicalSectionGroup::base(
+                "p2",
+                vec![
+                    (SECTION_EVENTS, b"shared-events".to_vec()),
+                    (SECTION_CONTEXTS, b"p2-contexts".to_vec()),
+                ],
+            ),
+            LogicalSectionGroup::overlay("ov", vec![(SECTION_EVENTS, b"shared-events".to_vec())]),
+        ];
+        let (sections, payload) = assemble_logical_sections(&groups).unwrap();
+        let view: Vec<(&str, &str, Vec<u8>)> = sections
+            .iter()
+            .map(|section| {
+                let stored = &payload
+                    [section.offset as usize..section.offset as usize + section.len as usize];
+                let raw = decode_section_payload(section, stored)
+                    .unwrap()
+                    .into_owned();
+                (section.owner.as_str(), section.name.as_str(), raw)
+            })
+            .collect();
+        assert_eq!(
+            view,
+            vec![
+                (SHARED_OWNER, SECTION_EVENTS, b"shared-events".to_vec()),
+                ("p1", SECTION_CONTEXTS, b"p1-contexts".to_vec()),
+                ("p2", SECTION_CONTEXTS, b"p2-contexts".to_vec()),
+                ("ov", SECTION_EVENTS, b"shared-events".to_vec()),
+            ]
+        );
+
+        // Без дубликатов порядок и владельцы совпадают с последовательной записью.
+        let single = [LogicalSectionGroup::base(
+            "solo",
+            vec![
+                (SECTION_TEMPLATES, b"t".to_vec()),
+                (SECTION_EVENTS, b"e".to_vec()),
+            ],
+        )];
+        let (sections, payload) = assemble_logical_sections(&single).unwrap();
+        let mut expected_sections = Vec::new();
+        let mut expected_payload = Vec::new();
+        push_section(
+            &mut expected_payload,
+            &mut expected_sections,
+            "solo",
+            SECTION_TEMPLATES,
+            b"t",
+        )
+        .unwrap();
+        push_section(
+            &mut expected_payload,
+            &mut expected_sections,
+            "solo",
+            SECTION_EVENTS,
+            b"e",
+        )
+        .unwrap();
+        assert_eq!(sections.len(), expected_sections.len());
+        for (got, want) in sections.iter().zip(&expected_sections) {
+            assert_eq!(
+                (
+                    got.owner.as_str(),
+                    got.name.as_str(),
+                    got.offset,
+                    got.len,
+                    got.sha256
+                ),
+                (
+                    want.owner.as_str(),
+                    want.name.as_str(),
+                    want.offset,
+                    want.len,
+                    want.sha256
+                )
+            );
+        }
+        assert_eq!(payload, expected_payload);
+    }
+
+    #[test]
+    fn shared_section_resolution_priority_shared_owner_overlay() {
+        let base = fixture_profile();
+        let mut shared_events = base.events.clone();
+        shared_events.insert(
+            "SharedOnlyEvent".into(),
+            "aaaaaaaa-1111-2222-3333-444444444444".into(),
+        );
+        let mut owner_events = base.events.clone();
+        owner_events.insert(
+            "OwnerOnlyEvent".into(),
+            "bbbbbbbb-1111-2222-3333-444444444444".into(),
+        );
+        let mut overlay_events = owner_events.clone();
+        overlay_events.insert(
+            "OverlayOnlyEvent".into(),
+            "cccccccc-1111-2222-3333-444444444444".into(),
+        );
+        let overlay_id = "overlay-shared-priority";
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, data) in encode_profile_sections(&base).unwrap() {
+            let data = if name == SECTION_EVENTS {
+                encode_string_map(&shared_events).unwrap()
+            } else {
+                data
+            };
+            push_section(&mut payload, &mut sections, SHARED_OWNER, name, &data).unwrap();
+        }
+        let owner_data = encode_string_map(&owner_events).unwrap();
+        push_section(
+            &mut payload,
+            &mut sections,
+            &base.id,
+            SECTION_EVENTS,
+            &owner_data,
+        )
+        .unwrap();
+        let overlay_data = encode_string_map(&overlay_events).unwrap();
+        push_section(
+            &mut payload,
+            &mut sections,
+            overlay_id,
+            SECTION_EVENTS,
+            &overlay_data,
+        )
+        .unwrap();
+        let mut mp = manifest_profile(&base);
+        mp.overlays = vec![overlay_id.to_string()];
+        let ov = ManifestOverlay {
+            id: overlay_id.to_string(),
+            profile_id: mp.id.clone(),
+            platform: base.platform.clone(),
+            platform_range: base.platform_range.clone(),
+            format: base.format.clone(),
+            xml_schema: base.xml_schema.clone(),
+            compat: base.compat.clone(),
+        };
+        let manifest = Manifest {
+            bundle_id: base.id.clone(),
+            platform_range: base.platform_range.clone(),
+            profiles: vec![mp],
+            overlays: vec![ov],
+            sections,
+        };
+        let bytes = assemble_bundle(&manifest, &payload).unwrap();
+        let (_, parsed_manifest) = manifest_from_bytes(&bytes);
+        assert_eq!(
+            parsed_manifest
+                .sections
+                .iter()
+                .filter(|s| s.owner == SHARED_OWNER)
+                .count(),
+            10
+        );
+
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let base_profile = lazy.profiles().unwrap()[0].clone();
+        assert!(base_profile.events.contains_key("OwnerOnlyEvent"));
+        assert!(!base_profile.events.contains_key("SharedOnlyEvent"));
+        assert!(!base_profile.events.contains_key("OverlayOnlyEvent"));
+        assert_eq!(base_profile.contexts, base.contexts);
+        assert_eq!(base_profile.templates, base.templates);
+
+        let resolved = lazy.resolve_default().unwrap();
+        assert!(resolved.events.contains_key("OwnerOnlyEvent"));
+        assert!(resolved.events.contains_key("OverlayOnlyEvent"));
+        assert!(!resolved.events.contains_key("SharedOnlyEvent"));
+        assert_eq!(resolved.contexts, base.contexts);
+        assert_eq!(resolved.templates, base.templates);
+
+        let strict = CompiledBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(strict.profiles().unwrap(), lazy.profiles().unwrap());
+        assert_eq!(
+            strict.resolve_default().unwrap(),
+            lazy.resolve_default().unwrap()
+        );
+        assert_eq!(strict.to_bytes().unwrap(), bytes);
+        assert_eq!(strict.section_count(), parsed_manifest.sections.len());
+    }
+
+    #[test]
+    fn shared_decode_is_lazy_and_skipped_when_overridden_by_owner() {
+        let first = fixture_profile();
+        let mut second = first.clone();
+        second.id = "platform-8.3.21".into();
+        second.platform = "8.3.21".into();
+        second.platform_range = ">=8.3.21,<8.3.22".into();
+        second.xml_schema = "2.14".into();
+        second.compat = vec!["8.3.21".into()];
+        second.layout.platform_version = "80321".into();
+
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, data) in encode_profile_sections(&first).unwrap() {
+            push_section(&mut payload, &mut sections, &first.id, name, &data).unwrap();
+        }
+        for (name, data) in encode_profile_sections(&second).unwrap() {
+            if name != SECTION_EVENTS {
+                push_section(&mut payload, &mut sections, &second.id, name, &data).unwrap();
+            }
+        }
+        let events_data = encode_string_map(&second.events).unwrap();
+        let (mut stored, encoding, raw_len) = encode_section_payload(&events_data).unwrap();
+        assert_eq!(encoding, SECTION_ENCODING_DEFLATE);
+        stored[0] ^= 0xff;
+        push_stored_section(
+            &mut payload,
+            &mut sections,
+            SHARED_OWNER,
+            SECTION_EVENTS,
+            &stored,
+            encoding,
+            raw_len,
+        );
+        let manifest = Manifest {
+            bundle_id: "lazy-shared".into(),
+            platform_range: ">=8.3.20,<8.3.22".into(),
+            profiles: vec![manifest_profile(&first), manifest_profile(&second)],
+            overlays: Vec::new(),
+            sections,
+        };
+        let bytes = assemble_bundle(&manifest, &payload).unwrap();
+
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let a = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.20"))
+            .unwrap();
+        assert_eq!(a.id, first.id);
+        assert_eq!(a.events, first.events);
+        let err = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.21"))
+            .unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = lazy.validate_all().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = lazy.to_bytes().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn shared_sections_fail_closed_on_invalid_structure_and_payload() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+
+        // Нет ни owner-specific, ни shared для обязательной секции.
+        let missing_events: Vec<(&'static str, Vec<u8>)> = original
+            .iter()
+            .filter(|(name, _)| *name != SECTION_EVENTS)
+            .cloned()
+            .collect();
+        let bytes = shared_bundle_from_sections(&profile, missing_events);
+        let err = CompiledBundle::from_bytes_lazy(&bytes).unwrap_err();
+        assert!(
+            err.contains("у профиля 'platform-8.3.20' нет секции 'events'"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("нет секции 'events'"), "{err}");
+
+        let valid = shared_bundle_from_sections(&profile, original.clone());
+        let (_, valid_manifest) = manifest_from_bytes(&valid);
+        let valid_payload = payload_of(&valid);
+
+        // Неизвестное имя shared-секции.
+        let mut unknown = valid_manifest.clone();
+        let last = unknown.sections.last().unwrap().clone();
+        unknown.sections.push(ManifestSection {
+            owner: SHARED_OWNER.into(),
+            name: "unknown_section".into(),
+            offset: last.offset,
+            len: 0,
+            sha256: hash32(&[]),
+            encoding: SECTION_ENCODING_RAW,
+            raw_len: 0,
+        });
+        let unknown_bytes = assemble_bundle(&unknown, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&unknown_bytes).unwrap_err();
+        assert!(err.contains("неизвестная секция"), "{err}");
+
+        // Дубликат shared с тем же именем.
+        let mut duplicate = valid_manifest.clone();
+        let shared_events = duplicate
+            .sections
+            .iter()
+            .find(|s| s.owner == SHARED_OWNER && s.name == SECTION_EVENTS)
+            .unwrap()
+            .clone();
+        duplicate.sections.push(shared_events);
+        let duplicate_bytes = assemble_bundle(&duplicate, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&duplicate_bytes).unwrap_err();
+        assert!(err.contains("дублирующаяся shared-секция"), "{err}");
+
+        // Неизвестный owner у секции.
+        let mut ghost = valid_manifest.clone();
+        ghost.sections[0].owner = "ghost".into();
+        let ghost_bytes = assemble_bundle(&ghost, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&ghost_bytes).unwrap_err();
+        assert!(err.contains("неизвестного владельца"), "{err}");
+
+        // Неверный len: секция выходит за payload/не совпадает по SHA.
+        let mut bad_len = valid_manifest.clone();
+        bad_len.sections[0].len += 1;
+        let bad_len_bytes = assemble_bundle(&bad_len, valid_payload).unwrap();
+        assert!(CompiledBundle::from_bytes_lazy(&bad_len_bytes).is_err());
+
+        // shared в v1 отвергается.
+        let v1_bytes = assemble_bundle_v1(&valid_manifest, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&v1_bytes).unwrap_err();
+        assert!(err.contains("v1") && err.contains("shared"), "{err}");
+
+        // Пустой profile_id/overlay_id отвергаются.
+        let mut empty_profile = valid_manifest.clone();
+        empty_profile.profiles[0].id = "  ".into();
+        let empty_profile_bytes = assemble_bundle(&empty_profile, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&empty_profile_bytes).unwrap_err();
+        assert!(err.contains("пустой profile_id"), "{err}");
+
+        let base_stored = stored_sections(original.clone());
+
+        // Битый deflate в shared: lazy-загрузка проходит, декодирование падает.
+        let mut stored = base_stored.clone();
+        {
+            let (_, bytes, encoding, _) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            assert_eq!(*encoding, SECTION_ENCODING_DEFLATE);
+            bytes[0] ^= 0xff;
+        }
+        let corrupt = shared_bundle_from_stored_sections(&profile, stored);
+        assert!(CompiledBundle::from_bytes_lazy(&corrupt).is_ok());
+        let lazy = CompiledBundle::from_bytes_lazy(&corrupt).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&corrupt).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+
+        // Усечённый deflate-поток shared.
+        let mut stored = base_stored.clone();
+        {
+            let (_, bytes, _, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            let new_len = bytes.len() / 2;
+            bytes.truncate(new_len);
+            assert!(*raw_len > new_len as u32);
+        }
+        let truncated = shared_bundle_from_stored_sections(&profile, stored);
+        assert!(CompiledBundle::from_bytes_lazy(&truncated).is_ok());
+        let err = CompiledBundle::from_bytes(&truncated).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let lazy = CompiledBundle::from_bytes_lazy(&truncated).unwrap();
+        assert!(lazy.resolve_default().is_err());
+
+        // Неверный raw_len у deflate shared.
+        let mut stored = base_stored.clone();
+        {
+            let (_, _, _, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            *raw_len += 1;
+        }
+        let bad_raw_len = shared_bundle_from_stored_sections(&profile, stored);
+        assert!(CompiledBundle::from_bytes_lazy(&bad_raw_len).is_ok());
+        let err = CompiledBundle::from_bytes(&bad_raw_len).unwrap_err();
+        assert!(
+            err.contains("raw_len") || err.contains("распаковано"),
+            "{err}"
+        );
+
+        // Неверный raw_len у raw shared отвергается уже при разборе manifest.
+        let mut stored = base_stored.clone();
+        {
+            let data = original
+                .iter()
+                .find(|(name, _)| *name == SECTION_EVENTS)
+                .map(|(_, data)| data.clone())
+                .unwrap();
+            let (_, bytes, encoding, raw_len) = section_mut(&mut stored, SECTION_EVENTS);
+            *bytes = data.clone();
+            *encoding = SECTION_ENCODING_RAW;
+            *raw_len = data.len() as u32;
+            *raw_len += 1;
+        }
+        let bad_raw = shared_bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes_lazy(&bad_raw).unwrap_err();
+        assert!(
+            err.contains("raw_len") && err.contains("encoding=raw"),
+            "{err}"
+        );
+
+        // Усечение файла shared-бандла.
+        let err = CompiledBundle::from_bytes_lazy(&valid[..valid.len() - 1]).unwrap_err();
+        assert!(
+            err.contains("размер файла") || err.contains("V8FB"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn rejects_trailing_garbage_after_deflate_stream() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+        let mut stored = stored_sections(original.clone());
+        {
+            let (_, bytes, encoding, _) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            assert_eq!(*encoding, SECTION_ENCODING_DEFLATE);
+            bytes.push(0xff);
+            bytes.push(0xff);
+        }
+        let bytes = bundle_from_stored_sections(&profile, stored);
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
+        assert!(
+            err.contains("лишние байты") && err.contains("deflate"),
+            "{err}"
+        );
+        let err = lazy.validate_all().unwrap_err();
+        assert!(
+            err.contains("лишние байты") && err.contains("deflate"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(
+            err.contains("лишние байты") && err.contains("deflate"),
+            "{err}"
+        );
+
+        // Контроль: исходный deflate без хвоста проходит lazy и strict.
+        let ok = bundle_from_stored_sections(&profile, stored_sections(original));
+        let lazy_ok = CompiledBundle::from_bytes_lazy(&ok).unwrap();
+        assert_eq!(lazy_ok.validate_all().unwrap(), ());
+        assert!(CompiledBundle::from_bytes(&ok).is_ok());
+    }
+
+    #[test]
+    fn strict_rejects_corrupt_shared_section_overridden_by_owner() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+        let oracle_data = original
+            .iter()
+            .find(|(name, _)| *name == SECTION_ORACLE_PROPS)
+            .map(|(_, data)| data.clone())
+            .unwrap();
+        let build = |corrupt: bool| -> Vec<u8> {
+            let mut payload = Vec::new();
+            let mut sections = Vec::new();
+            for (name, stored, encoding, raw_len) in stored_sections(original.clone()) {
+                push_stored_section(
+                    &mut payload,
+                    &mut sections,
+                    &profile.id,
+                    name,
+                    &stored,
+                    encoding,
+                    raw_len,
+                );
+            }
+            let (mut stored, encoding, raw_len) = encode_section_payload(&oracle_data).unwrap();
+            assert_eq!(encoding, SECTION_ENCODING_DEFLATE);
+            if corrupt {
+                stored[0] ^= 0xff;
+            }
+            push_stored_section(
+                &mut payload,
+                &mut sections,
+                SHARED_OWNER,
+                SECTION_ORACLE_PROPS,
+                &stored,
+                encoding,
+                raw_len,
+            );
+            let manifest = Manifest {
+                bundle_id: "shared-overridden".into(),
+                platform_range: profile.platform_range.clone(),
+                profiles: vec![manifest_profile(&profile)],
+                overlays: Vec::new(),
+                sections,
+            };
+            assemble_bundle(&manifest, &payload).unwrap()
+        };
+
+        // Контроль: валидная перекрытая shared-секция — strict OK.
+        let valid = build(false);
+        let strict_ok = CompiledBundle::from_bytes(&valid).unwrap();
+        assert_eq!(
+            strict_ok.resolve_default().unwrap().oracle_props,
+            profile.oracle_props
+        );
+
+        // Битый deflate в shared, перекрытой owner: lazy/resolve OK
+        // (секция не используется), strict/validate_all/to_bytes — ошибка.
+        let corrupt = build(true);
+        let lazy = CompiledBundle::from_bytes_lazy(&corrupt).unwrap();
+        let resolved = lazy.resolve_default().unwrap();
+        assert_eq!(resolved.oracle_props, profile.oracle_props);
+        assert_eq!(resolved.events, profile.events);
+        let err = lazy.validate_all().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = lazy.to_bytes().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&corrupt).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn validates_platform_xml_schema_pairing() {
+        // 8.3.20 + 2.22: несовместимая пара отвергается при загрузке manifest.
+        let bytes = fixture_bytes();
+        let (_, mut manifest) = manifest_from_bytes(&bytes);
+        manifest.profiles[0].xml_schema = "2.22".into();
+        let bad = assemble_bundle(&manifest, payload_of(&bytes)).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&bad).unwrap_err();
+        assert!(
+            err.contains("xml_schema") && err.contains("2.22") && err.contains("2.13"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bad).unwrap_err();
+        assert!(err.contains("xml_schema") && err.contains("2.22"), "{err}");
+
+        // 8.5.1 + 2.13: несовместимая пара отвергается при загрузке manifest.
+        let bytes_851 = std::fs::read(repo_path("profiles/platform-8.5.1.v8fb")).unwrap();
+        let (_, mut manifest_851) = manifest_from_bytes(&bytes_851);
+        manifest_851.profiles[0].xml_schema = "2.13".into();
+        let bad_851 = assemble_bundle(&manifest_851, payload_of(&bytes_851)).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&bad_851).unwrap_err();
+        assert!(
+            err.contains("xml_schema") && err.contains("2.13") && err.contains("2.21"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bad_851).unwrap_err();
+        assert!(err.contains("xml_schema") && err.contains("2.13"), "{err}");
+
+        // PlatformProfile::validate проверяет ту же пару.
+        let bundle_851 =
+            CompiledBundle::load_file(repo_path("profiles/platform-8.5.1.v8fb")).unwrap();
+        let profile_851 = bundle_851.profiles().unwrap()[0].clone();
+        assert!(profile_851.validate().is_ok());
+        let mut bad_profile = profile_851.clone();
+        bad_profile.xml_schema = "2.13".into();
+        let err = bad_profile.validate().unwrap_err();
+        assert!(
+            err.contains("xml_schema") && err.contains("2.13") && err.contains("2.21"),
+            "{err}"
+        );
+        let mut base20 = fixture_profile();
+        base20.xml_schema = "2.22".into();
+        let err = base20.validate().unwrap_err();
+        assert!(
+            err.contains("xml_schema") && err.contains("2.22") && err.contains("2.13"),
+            "{err}"
+        );
+
+        // Корректные пары и overlay-пары 8.3.22/2.15, 8.3.27/2.20 проходят.
+        for (rel, platform, xml) in [
+            ("profiles/platform-8.5.1.v8fb", "8.5.1", "2.21"),
+            ("profiles/platform-8.5.4.v8fb", "8.5.4", "2.22"),
+            (
+                "profiles/platform-range-8.3.20-8.3.27.v8fb",
+                "8.3.20",
+                "2.13",
+            ),
+            (
+                "profiles/platform-range-8.3.20-8.3.27.v8fb",
+                "8.3.22",
+                "2.15",
+            ),
+            (
+                "profiles/platform-range-8.3.20-8.3.27.v8fb",
+                "8.3.27",
+                "2.20",
+            ),
+        ] {
+            let bytes = std::fs::read(repo_path(rel)).unwrap();
+            let bundle = CompiledBundle::from_bytes(&bytes).unwrap();
+            let resolved = bundle
+                .resolve(&ProfileSelector::new().platform(platform).xml_schema(xml))
+                .unwrap();
+            assert_eq!(resolved.xml_schema, xml, "{rel} @ {platform}");
+        }
+    }
+
+    #[test]
+    fn rejects_total_raw_len_over_aggregate_limit() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+        // Одна deflate-секция ровно на per-section лимите, остальные секции
+        // дают превышение агрегатного лимита.
+        let mut stored = stored_sections(original);
+        {
+            let (_, _, encoding, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            assert_eq!(*encoding, SECTION_ENCODING_DEFLATE);
+            *raw_len = MAX_SECTION_RAW_LEN as u32;
+        }
+        let bytes = bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes_lazy(&bytes).unwrap_err();
+        assert!(
+            err.contains("суммарный raw_len") && err.contains("zip-bomb"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(
+            err.contains("суммарный raw_len") && err.contains("zip-bomb"),
+            "{err}"
+        );
+
+        // Контроль: сумма raw_len в пределах лимита (исходный бандл) грузится.
+        let ok = bundle_from_stored_sections(
+            &profile,
+            stored_sections(encode_profile_sections(&profile).unwrap()),
+        );
+        assert!(CompiledBundle::from_bytes(&ok).is_ok());
+        let total: u64 = manifest_from_bytes(&ok)
+            .1
+            .sections
+            .iter()
+            .map(|s| u64::from(s.raw_len))
+            .sum();
+        assert!(total <= MAX_TOTAL_RAW_LEN as u64);
     }
 }

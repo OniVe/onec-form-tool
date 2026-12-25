@@ -30,8 +30,9 @@
 - `src/auto_bundle.rs` — авто-режим `--target`: разбор `bundles.json`, выбор
   бандла по `platform_range`, кэш (`.source`, атомарная загрузка, свип
   временных файлов), источники `http(s)://`, `file://` и локальный каталог;
-- `src/bundle.rs` — бинарный `.v8fb` v1: загрузчик, валидация профилей и
-  overlays, селектор вариантов, компилятор из `data/*`;
+- `src/bundle.rs` — бинарный `.v8fb` v2 (чтение v1/v2): per-section deflate,
+  shared-секции, ленивая распаковка, валидация профилей и overlays, селектор
+  вариантов, компилятор из `data/*`;
 - `src/form.rs` — сборка управляемых форм 4/49, 4/50 и 4/59, oracle-кодеки,
   валидация noop-свойств;
 - `src/epf.rs` — чтение метаданных EPF/ERF и сборка контейнера;
@@ -43,8 +44,9 @@
   `src/bin/oracle-schema.rs` — пробные исходники и обучение oracle-схемы;
   `src/bin/extract-platform-model.rs` — извлечение XDTO-каталога платформы;
 - `tools/` — XDTO-каталоги платформ (`platform_logform_catalog.json`,
-  `_8321.json`, `_8322.json`, `_8323.json`, `_8327.json`, `_85.json`) и
-  компактные схемы (`schema_449.json`, `std_table_commands.json`);
+  `_8321.json`, `_8322.json`, `_8323.json`, `_8327.json`, `_85.json`,
+  `_851.json`) и компактные схемы (`schema_449.json`,
+  `std_table_commands.json`);
 - `data/` — сгенерированные шаблоны, метаданные, пути, кодеки, события и
   карты;
 - `profiles/` — релизные `.v8fb`-профили (provenance в
@@ -53,24 +55,82 @@
   MCP-сервера), `tests/fixtures/` — синтетические исходники, test-only бандлы
   и golden-сборки.
 
-## Формат `.v8fb` v1
+## Формат `.v8fb` v2 (чтение v1/v2)
 
 `.v8fb` — бинарный предкомпилированный бандл (не JSON и не динамическая
-библиотека). Заголовок содержит magic `V8FB`, версию формата, длины
-manifest/payload и SHA-256 payload. Manifest описывает `bundle_id`,
-`platform_range`, список профилей и overlays, версию/формат/layout и таблицу
-секций (смещения, длины, SHA-256). Payload состоит из предразобранных секций:
-`templates`, `item_meta`, `contexts`, `oracle_props`, `color_maps`, `events`,
-`std_pictures`, `std_commands`, `attrs_settings`, `profile_layout`. В процессе
-  бандл кэшируется по каноническому пути и отпечатку файла (длина + mtime +
-  SHA-256 первых 4 КиБ): при замене файла (в т.ч. после `--refresh`)
-  перечитывается, размер кэша ограничен (вытеснение); загрузка файла
-  ограничена лимитом 256 MiB (`BUNDLE_MAX_BYTES`) до чтения по метаданным.
-  Хэш префикса ловит замену файла той же длины и с тем же mtime, если
-  изменился заголовок/magic/начало manifest; изменение только в хвосте при
-  неизменных длине и mtime не обнаруживается — осознанный компромисс, чтобы
-  не читать файл дважды. JSON и `brace::parse` для платформенных данных в
-  рантайме не выполняются.
+библиотека). Заголовок (46 байт): magic `V8FB`, версия формата u16 (`2` —
+текущая записываемая, `1` — только чтение), длины manifest/payload и SHA-256
+payload. `payload_sha256`, SHA-256 секций и контрольная сумма manifest
+считаются по сохранённым байтам (для сжатых секций — по сжатому потоку),
+поэтому проверяются при загрузке без распаковки.
+
+Совместимость с прежними бинарями: v2-бандлы читает только новый бинарь
+(эта версия); бинарь v0.1.2 и старше поддерживает только v1
+(`FORMAT_VERSION = 1`) и отвергает v2 явной ошибкой «неподдерживаемая версия
+формата 2 (ожидалась 1)» (fail-closed). Новый загрузчик читает v1 и v2
+(включая старые v2-бандлы без shared). Бинарь и бандлы обновляются вместе:
+после публикации v2-бандлов в `releases/latest` авто-режим старого бинаря
+перестанет работать до обновления.
+
+Manifest v2 (`version u16 = 2`) содержит `bundle_id`, `platform_range`,
+профили и overlays (как в v1), затем таблицу секций: владелец, имя,
+`offset u32`, `len u32` (длина сохранённых байт), `sha256 [32]`,
+`encoding u8` (`0` = raw, `1` = raw-deflate), `raw_len u32` (несжатая длина);
+в конце SHA-256 тела manifest. Manifest v1 (`version u16 = 1`) — те же поля
+без `encoding`/`raw_len`, все секции raw (`raw_len = len`). Версия manifest
+должна совпадать с версией заголовка. При разборе manifest отвергаются:
+неизвестная версия, неизвестный `encoding`, `encoding=0` при `raw_len != len`,
+`raw_len > 64 MiB` на секцию (`MAX_SECTION_RAW_LEN`) и суммарный `raw_len`
+всех секций manifest > 64 MiB (`MAX_TOTAL_RAW_LEN`, агрегатная защита от
+zip-bomb: 10 секций по 64 MiB дали бы пик ~640 MiB).
+В manifest v2 владелец `owner = ""` (пустая строка) зарезервирован под
+shared-секции (id профилей и overlay непустые); в v1 пустой `owner`
+запрещён. Shared-секция валидируется fail-closed: имя только из
+`REQUIRED_SECTIONS`, уникальность пары `(owner, name)` (дубликат shared с тем
+же именем отвергается), покрытие payload без дыр и перекрытий как у обычных
+секций, неизвестный `owner` отвергается; shared не считается секцией overlay
+(у overlay по-прежнему должна быть хотя бы одна собственная секция). Старые
+v2-бандлы без shared (все `owner` непустые) и v1 читаются как раньше.
+
+Payload v2 — предразобранные секции `templates`, `item_meta`, `contexts`,
+`oracle_props`, `color_maps`, `events`, `std_pictures`, `std_commands`,
+`attrs_settings`, `profile_layout`; каждая сжимается отдельно
+`DeflateEncoder` (`flate2`, `Compression::best()`, детерминированно). Если
+сжатая длина `>=` исходной, секция хранится raw (`encoding=0`, `raw_len=len`).
+Декодирование секции при `resolve`/`validate_all`: `encoding=1` —
+`DeflateDecoder` + `take(raw_len + 1)` с проверкой ровно `raw_len` байт и
+полного потребления stored-потока (`total_in() == len`, иначе ошибка
+«лишние байты после конца deflate-потока»; любое расхождение — ошибка
+fail-closed); `encoding=0` — `raw_len == len`. Ленивость:
+`raw_payload` хранит сохранённые (сжатые) байты; `from_bytes_lazy`/
+`load_file_lazy` проверяют заголовок, manifest, SHA-256 и границы секций без
+распаковки, а `resolve` распаковывает только секции выбранного варианта
+(база или активные overlay-секции), включая только реально нужные
+shared-секции; строгие `from_bytes`/`load_file`/`validate_all` распаковывают и
+проверяют все профили и overlay-варианты, а также все секции manifest
+(включая shared и перекрытые/неиспользуемые owner-секции). Effective-секции варианта
+разрешаются в порядке shared (по имени) → owner-specific секции базы
+(перекрывают shared) → активные overlay-секции (перекрывают всё); если для
+обязательной секции нет ни owner-specific, ни shared — ошибка «у профиля
+'...' нет секции '...'».
+`to_bytes` для v2 даёт побайтно тот же детерминированный v2-файл, для
+загруженного v1 — возвращает исходные байты v1 (заголовок/манифест v1, raw
+payload). `bundle-build` (все режимы) и `compile_*` выпускают только v2.
+При сборке одинаковые по `(name, raw bytes)` секции, принадлежащие двум и
+более базовым профилям, дедуплицируются в одну shared-секцию `owner=""`
+(сжимается один раз; детерминированный порядок первого вхождения); секции
+overlay (8.3.22/8.3.27) в shared не переносятся и остаются owner-specific.
+При отсутствии дубликатов вывод не меняется байт-в-байт (одиночные бандлы).
+
+В процессе бандл кэшируется по каноническому пути и отпечатку файла (длина +
+mtime + SHA-256 первых 4 КиБ): при замене файла (в т.ч. после `--refresh`)
+перечитывается, размер кэша ограничен (вытеснение); загрузка файла ограничена
+лимитом 256 MiB (`BUNDLE_MAX_BYTES`) до чтения по метаданным. Хэш префикса
+ловит замену файла той же длины и с тем же mtime, если изменился
+заголовок/magic/начало manifest; изменение только в хвосте при неизменных
+длине и mtime не обнаруживается — осознанный компромисс, чтобы не читать файл
+дважды. JSON и `brace::parse` для платформенных данных в рантайме не
+выполняются.
 
 ### Профили и валидация
 
@@ -78,17 +138,23 @@ manifest/payload и SHA-256 payload. Manifest описывает `bundle_id`,
   `(4, 50)`, `(4, 59)`.
 - При загрузке и сборке проверяются согласованность формата, кода версии
   платформы (`8.3.20` ↔ `80320`, `8.3.21` ↔ `80321`, `8.3.22` ↔ `80322`,
-  `8.3.23` ↔ `80323`, `8.3.27` ↔ `80327`, `8.5.4` ↔ `80504`), версии
-  контейнера `216/0`, `platform_version_patch`, `xml_schema`, диапазона и
-  каноничность метаданных (без пробелов и ведущих нулей). Раскладки `5/*` и
-  любые рассогласования отвергаются.
+  `8.3.23` ↔ `80323`, `8.3.27` ↔ `80327`, `8.5.1` ↔ `80501`,
+  `8.5.4` ↔ `80504`), версии контейнера `216/0`,
+  `platform_version_patch`, `xml_schema`, диапазона и каноничность метаданных
+  (без пробелов и ведущих нулей). Пара `platform` ↔ `xml_schema` для
+  известных платформ фиксирована: `8.3.20`→`2.13`, `8.3.21`→`2.14`,
+  `8.3.22`→`2.15`, `8.3.23`→`2.16`, `8.3.27`→`2.20`, `8.5.1`→`2.21`,
+  `8.5.4`→`2.22` (проверяется в manifest профиля/overlay и в
+  `PlatformProfile::validate`; для неизвестных кодов — любая каноническая
+  схема). Раскладки `5/*` и любые рассогласования отвергаются.
 - `PlatformProfile::validate` проверяет шаблоны формы: наличие
   `FormHead`/`FormTail`, `FormHead[0]` = 49/50/59 и длину `FormTail` 23/24/36.
-  Заголовок формы v15 для 4/59 формируется в `build_form_header` по коду
-  раскладки и в бандле не хранится.
+  Заголовок формы v14 для 8.5.1–8.5.3 (4/59, код `80501..80503`), v15 для
+  8.5.4+ (4/59, `80504+`) и v13 для 8.3 (4/49, 4/50) формируется в
+  `build_form_header` по коду раскладки/платформы и в бандле не хранится.
 - XML-схема исходника сверяется с `profile.xml_schema`: более новая схема
   исходника — ошибка, равная или более старая допускается (`2.16` собирается
-  профилем 8.3.27/2.20, `2.13` — профилем 8.5.4/2.22).
+  профилем 8.3.27/2.20, `2.13` — профилями 8.5.1/2.21 и 8.5.4/2.22).
 - `platform_range` — сравнения `>=`, `>`, `<=`, `<`, `=` через запятую.
   Профиль обязан входить в свой диапазон и диапазон бандла; overlay-диапазон
   — подмножество диапазона профиля.
@@ -114,14 +180,18 @@ manifest/payload и SHA-256 payload. Manifest описывает `bundle_id`,
 - Manifest не может быть пустым; секции payload покрывают payload без
   перекрытий и дыр; дубликаты ключей отвергаются; глубина AST ≤ 512;
   непроверенный count не преаллоцируется (fallible `try_reserve`,
-  ограниченный `MAX_PREALLOC`). `CompiledBundle::to_bytes` сохраняет
-  manifest, overlays и payload побайтно.
+  ограниченный `MAX_PREALLOC`); для v2 проверяются `encoding`/`raw_len` и
+  лимит `MAX_SECTION_RAW_LEN` с агрегатным `MAX_TOTAL_RAW_LEN` на manifest;
+  shared-секции валидируются по тем же правилам
+  (`owner=""`, известное имя, уникальность, покрытие payload, v1 — отказ).
+  `CompiledBundle::to_bytes` сохраняет manifest, overlays и payload побайтно
+  (v2 — в v2, загруженный v1 — в v1), включая shared-записи.
 
 ### `bundle-build`
 
 ```sh
 bundle-build [--data <dir>] [--catalog <json>] [--out <file>] \
-  [--range | --range-85 | --only-85]
+  [--range | --range-85 | --only-85 | --only-851]
 ```
 
 - по умолчанию: `--data data`, `--catalog tools/platform_logform_catalog.json`,
@@ -132,12 +202,15 @@ bundle-build [--data <dir>] [--catalog <json>] [--out <file>] \
   `--catalog`; по умолчанию `--out profiles/platform-range-8.3.20-8.3.27.v8fb`;
 - `--only-85` — отдельный бандл 8.5.4 `>=8.5.4,<8.6` (профиль 8.5.4, 4/59,
   XML 2.22, 69/2939); по умолчанию `--out profiles/platform-8.5.4.v8fb`;
-- `--range-85` — combined-бандл `>=8.3.20,<8.6` (8.3-профили + 8.5.4), только
-  тестовая фикстура, в `bundles.json` не входит; по умолчанию
+- `--only-851` — отдельный бандл 8.5.1 `>=8.5.1,<8.5.4` (профиль 8.5.1, 4/59,
+  XML 2.21, 68/2859); по умолчанию `--out profiles/platform-8.5.1.v8fb`;
+- `--range-85` — combined-бандл `>=8.3.20,<8.6` (8.3-профили + 8.5.1 + 8.5.4),
+  только тестовая фикстура, в `bundles.json` не входит; по умолчанию
   `--out tests/fixtures/platform-range-8.3.20-8.5.v8fb`;
 - режимы взаимоисключающие. Компилятор проверяет покрытие каталога и пишет
   результат во временный файл в каталоге `--out`, проверяет SHA-256 и полное
-  декодирование, затем атомарно переименовывает. Сборка детерминирована.
+  декодирование, затем атомарно переименовывает. Сборка детерминирована и
+  выпускает `.v8fb` v2 (per-section deflate, несжимаемые секции — raw).
 
 ## Генерация данных `data/`
 
@@ -160,7 +233,7 @@ bundle-build [--data <dir>] [--catalog <json>] [--out <file>] \
 
    Для 8.3.20 в каталоге 65 `objectTypes` и 94 `valueType`; каталоги
    `_8321`/`_8322` (66/95/2384), `_8323` (66/2404), `_8327` (66/2405),
-   `_85` (69/130/2939) извлекаются аналогично.
+   `_85` (69/130/2939), `_851` (68/130/2859) извлекаются аналогично.
 
 2. `gen-data` переносит базовые данные из эталонного проекта (в нём должны
    быть `src/epf/<Имя>.xml`, каталог `<Имя>/` и `build/<Имя>.epf`):
@@ -274,14 +347,47 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
 string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
 неизвестный тип каталога — ошибка fail-closed.
 
+**4/59, 8.5.1.** Каталог `platform_logform_catalog_851.json` (68
+`objectTypes`, 130 `valueTypes`, 2859 свойств; в каталоге отсутствует
+`RepresentableDocumentField`). Данные: `templates_851.json`,
+`templates_oracle_851.json`, `item_meta_851.json`, `oracle_props_851.json`;
+общие файлы взяты без копий: `props_459.json`, `events.json`,
+`std_pictures.json`, `std_pictures_459.json`, `color_maps_459.json`,
+`std_commands_459.json`, `attrs_settings_459.txt`. Генерация:
+
+```sh
+cargo run --release --bin oracle-schema -- emit-baseline <dir> 8.5.1
+#    собрать платформой <dir>/out.epf
+cargo run --release --bin oracle-schema -- learn-baseline <dir> data
+cargo run --release --bin oracle-schema -- emit-props <dir> tools/platform_logform_catalog_851.json
+#    собрать платформой <dir>/<ctx>/out.epf
+cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logform_catalog_851.json data
+```
+
+Профиль `platform-8.5.1` (4/59, XML 2.21, compat `8.5.1`, диапазон
+`>=8.5.1,<8.5.4`, контейнер `{216,0,{80501,0}}`, header v14, `props[0]=59`,
+`FormTail` 36 слотов). 8.5.1 поддерживает `ScaleVariant`, `WindowViewMode`,
+`CreateButtonsGroupPicture`, `TextSize`, `FormBag`, `CommandSet` и вложенный
+`Table` как 8.5.4, но отвергает `RepresentableDocumentField`; явные панели
+`RowActionsPanel`/`SelectedItemsActionsPanel` и `Table.RowActionsShowType=ShowAlways`
+отвергаются (74 записи `platform_rejected`, в 8.5.4 — 76). В 8.5.1
+`PictureField.PictureColor`/`TextColor` меняют оба слота `raw39` (10 и 25) в
+4-элементном формате цвета `{4,kind,{arg},kind}`; `PictureDecoration.TextColor`/
+`PictureColor` остаются `noop` (отдельной oracle-пробы нет). Golden —
+`tests/fixtures/Oracle851Features.xml` и собранный 8.5.1.1664
+`tests/fixtures/Oracle851Features.epf` (7353 байт, sha256
+`d84409f9dd11bcba83f3226f73f3cee9a31a10dd35903f673d56be9e6acb2d98`).
+
 ## Тестирование и golden-фикстуры
 
 Запуск: `cargo test`.
 
 - Unit-тесты в `src/` покрывают загрузчик и валидатор `.v8fb` (magic,
-  версия, SHA-256, границы секций, дубликаты ключей, hostile count,
-  `platform_range`/селекторы, round-trip, монотонность overlay), формат
-  контейнера, скобочный формат, auto-режим и CLI.
+  версии v1/v2, SHA-256, границы секций, дубликаты ключей, hostile count,
+  per-section deflate/raw, битый deflate/`raw_len`/усечение/zip-bomb,
+  ленивую распаковку и строгую проверку, round-trip v1/v2,
+  `platform_range`/селекторы, монотонность overlay), формат контейнера,
+  скобочный формат, auto-режим и CLI.
 - Глубина вложенности XML (`src/xml.rs`, `MAX_XML_DEPTH = 512`) и скобочного
   формата (`src/brace.rs`, `MAX_BRACE_DEPTH = 512`) ограничена; превышение —
   обычная ошибка парсинга `XML: превышена максимальная глубина вложенности
@@ -303,7 +409,7 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
   временных файлов и конфликты режимов.
 - Все фикстуры в `tests/fixtures/` синтетические; реальные обработки в
   репозиторий не входят. Golden `.epf`/`.erf` собраны платформами 1С
-  (8.3.20, 8.3.21, 8.3.22, 8.3.23, 8.3.27, 8.5.4); эквивалентность
+  (8.3.20, 8.3.21, 8.3.22, 8.3.23, 8.3.27, 8.5.1, 8.5.4); эквивалентность
   проверяется структурно (дерево `form0`/скобочные структуры), а не только по
   байтам. Тесты сверяют корневой `bundles.json` с релизными файлами
   `profiles/` по sha256/size; test-only бандлы лежат в `tests/fixtures/`.
@@ -320,11 +426,15 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
    cargo run --release --bin bundle-build -- --only-85 \
      --data data --catalog tools/platform_logform_catalog.json \
      --out profiles/platform-8.5.4.v8fb
+   cargo run --release --bin bundle-build -- --only-851 \
+     --data data --catalog tools/platform_logform_catalog.json \
+     --out profiles/platform-8.5.1.v8fb
    ```
 
 2. Убедиться, что `bundles.json` в корне репозитория содержит актуальные
-   `sha256` и `size` для `platform-range-8.3.20-8.3.27.v8fb` и
-   `platform-8.5.4.v8fb` (записи не пересекаются по `platform_range`).
+   `sha256` и `size` для `platform-range-8.3.20-8.3.27.v8fb`,
+   `platform-8.5.1.v8fb` и `platform-8.5.4.v8fb` (записи не пересекаются по
+   `platform_range`).
 
 3. При бампе версии обновить её согласованно: `Cargo.toml`, `npm/package.json`,
    `server.json` (верхнеуровневый `version` и `packages[0].version`) и
@@ -336,14 +446,14 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
    `server.json` с тегом до `npm publish`.
 
 4. К GitHub Release с тегом workflow прикладывает `bundles.json`,
-   `platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.4.v8fb` и их `.sha256`
-   автоматически. При `--bundle-url` по умолчанию
+   `platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.1.v8fb`,
+   `platform-8.5.4.v8fb` и их `.sha256` автоматически. При `--bundle-url` по умолчанию
    `https://github.com/OniVe/onec-form-tool/releases/latest/download`
    манифест запрашивается как `<base>/bundles.json`, бандл — как
    `<base>/<file>` (HTTP-клиент `ureq` с rustls, редиректы поддерживаются).
 
-5. Локальная проверка без релиза: скопировать `bundles.json` и оба `.v8fb` в
-   один каталог и запустить сборку с `--bundle-url ./<каталог>` или
+5. Локальная проверка без релиза: скопировать `bundles.json` и все три `.v8fb`
+   в один каталог и запустить сборку с `--bundle-url ./<каталог>` или
    `file:///...`. Combined-бандл `platform-range-8.3.20-8.5.v8fb` (`--range-85`)
    остаётся тестовой фикстурой и в релизный манифест не входит.
 
@@ -375,7 +485,7 @@ pull request и вручную (`workflow_dispatch`). Job `test` (Windows и Lin
 (`python3 .github/scripts/test_platforms.py` и
 `bash .github/scripts/test_release_state.sh` с mock `gh`), а шаг
 «Verify release bundles and manifest» собирает `bundle-build --range` и
-`--only-85` во временный каталог, сверяет байты, sha256 и размер с
+`--only-85`, `--only-851` во временный каталог, сверяет байты, sha256 и размер с
 `profiles/*.v8fb` и `bundles.json` и проверяет чистоту `git diff`.
 
 Job `msrv` (ubuntu-latest) ставит Rust 1.89.0 и проверяет заявленный в

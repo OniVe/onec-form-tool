@@ -95,6 +95,9 @@ jobs:
           target/release/bundle-build --only-85 --data data \
             --catalog tools/platform_logform_catalog.json \
             --out "${tmp}/platform-8.5.4.v8fb"
+          target/release/bundle-build --only-851 --data data \
+            --catalog tools/platform_logform_catalog.json \
+            --out "${tmp}/platform-8.5.1.v8fb"
           python3 - "${tmp}" <<'PY'
           import hashlib
           import json

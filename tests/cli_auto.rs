@@ -269,16 +269,21 @@ fn local_file_url(dir: &Path) -> String {
 fn bundles_json_matches_fixtures_and_selects_by_target() {
     let manifest = root_manifest();
     assert_eq!(manifest.version, 1);
-    assert_eq!(manifest.bundles.len(), 2);
+    assert_eq!(manifest.bundles.len(), 3);
     assert!(
-        manifest.bundles[0].sha256.starts_with("ad9251a4"),
+        manifest.bundles[0].sha256.starts_with("4e1eacce"),
         "{}",
         manifest.bundles[0].sha256
     );
     assert!(
-        manifest.bundles[1].sha256.starts_with("10acfdc6"),
+        manifest.bundles[1].sha256.starts_with("2bc77c73"),
         "{}",
         manifest.bundles[1].sha256
+    );
+    assert!(
+        manifest.bundles[2].sha256.starts_with("340bc609"),
+        "{}",
+        manifest.bundles[2].sha256
     );
     for entry in &manifest.bundles {
         assert_eq!(
@@ -293,6 +298,10 @@ fn bundles_json_matches_fixtures_and_selects_by_target() {
         ("8.3.23", "platform-range-8.3.20-8.3.27.v8fb"),
         ("8.3.27", "platform-range-8.3.20-8.3.27.v8fb"),
         ("8.3.20.2257", "platform-range-8.3.20-8.3.27.v8fb"),
+        ("8.5.1", "platform-8.5.1.v8fb"),
+        ("8.5.1.1664", "platform-8.5.1.v8fb"),
+        ("8.5.2", "platform-8.5.1.v8fb"),
+        ("8.5.3", "platform-8.5.1.v8fb"),
         ("8.5.4", "platform-8.5.4.v8fb"),
         ("8.5.4.2072", "platform-8.5.4.v8fb"),
     ] {
@@ -304,7 +313,8 @@ fn bundles_json_matches_fixtures_and_selects_by_target() {
     }
     assert_eq!(manifest.bundles[0].platform_range, ">=8.3.20,<8.3.28");
     assert_eq!(manifest.bundles[1].platform_range, ">=8.5.4,<8.6");
-    for uncovered in ["8.3.28", "8.4", "8.5", "8.5.3", "8.6"] {
+    assert_eq!(manifest.bundles[2].platform_range, ">=8.5.1,<8.5.4");
+    for uncovered in ["8.3.28", "8.4", "8.5", "8.5.0", "8.6"] {
         let err = manifest.select(uncovered).unwrap_err();
         assert!(
             err.contains(uncovered) && err.contains("не покрыта"),
@@ -1208,7 +1218,7 @@ fn auto_target_outside_manifest_ranges_fails_without_cache_or_output() {
     publish_dir(&publish);
     let source = fixture("Oracle449Nested.xml");
     let source = source.to_str().unwrap();
-    for target in ["8.3.28", "8.4", "8.5.3", "8.6"] {
+    for target in ["8.3.28", "8.4", "8.5", "8.5.0", "8.6"] {
         let cache = dir.join(format!("cache-{target}"));
         let out = dir.join(format!("out-{target}.epf"));
         let result = tool(
@@ -1496,6 +1506,7 @@ fn auto_target_matches_manual_platform_profile_version_entry() {
 
     for (target, expected, bundle_name) in [
         ("8.3.23", "{80323,0}", "platform-range-8.3.20-8.3.27.v8fb"),
+        ("8.5.1", "{80501,0}", "platform-8.5.1.v8fb"),
         ("8.5.4.2072", "{80504,0}", "platform-8.5.4.v8fb"),
     ] {
         let manual_bundle = bundle(bundle_name);
@@ -1564,30 +1575,35 @@ fn auto_target_matches_manual_platform_profile_version_entry() {
     }
 
     // Селекторы --format/--xml/--compat уточняют профиль в выбранном бандле.
-    let out_selectors = dir.join("auto-selectors.epf");
-    let result = tool(
-        &[
-            "build",
-            source,
-            "--target",
-            "8.5.4",
-            "--format",
-            "4/59",
-            "--xml",
-            "2.22",
-            "--compat",
-            "8.5.4",
-            "--bundle-url",
-            publish.to_str().unwrap(),
-            "--cache-dir",
-            cache.to_str().unwrap(),
-            "-o",
-            out_selectors.to_str().unwrap(),
-        ],
-        &[],
-    );
-    assert_eq!(result.status.code(), Some(0), "{}", stderr_text(&result));
-    assert_eq!(epf_version_code(&out_selectors), "{80504,0}");
+    for (target, xml, compat, expected_code) in [
+        ("8.5.4", "2.22", "8.5.4", "{80504,0}"),
+        ("8.5.1", "2.21", "8.5.1", "{80501,0}"),
+    ] {
+        let out_selectors = dir.join(format!("auto-selectors-{target}.epf"));
+        let result = tool(
+            &[
+                "build",
+                source,
+                "--target",
+                target,
+                "--format",
+                "4/59",
+                "--xml",
+                xml,
+                "--compat",
+                compat,
+                "--bundle-url",
+                publish.to_str().unwrap(),
+                "--cache-dir",
+                cache.to_str().unwrap(),
+                "-o",
+                out_selectors.to_str().unwrap(),
+            ],
+            &[],
+        );
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_text(&result));
+        assert_eq!(epf_version_code(&out_selectors), expected_code);
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1724,8 +1740,8 @@ fn auto_stale_cache_manifest_is_refetched_when_cached_bundle_missing_or_corrupt(
         let old_sha = sha_of_bundle(b8328);
         assert!(manifest.contains(&old_sha));
         manifest = manifest.replace(&old_sha, &new_sha);
-        assert!(manifest.contains("\"size\": 1787926"));
-        manifest = manifest.replace("\"size\": 1787926", &format!("\"size\": {new_size}"));
+        assert!(manifest.contains("\"size\": 143066"));
+        manifest = manifest.replace("\"size\": 143066", &format!("\"size\": {new_size}"));
         std::fs::write(publish.join(MANIFEST_FILE), manifest).unwrap();
         let out2 = case.join("out2.epf");
         let result = tool(

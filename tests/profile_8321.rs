@@ -169,7 +169,7 @@ fn catalog_props(path: &std::path::Path) -> BTreeSet<(String, String)> {
 fn range_bundle_resolves_8321_8322_and_overlays() {
     let bundle = range_bundle();
     assert_eq!(bundle.platform_range(), ">=8.3.20,<8.3.28");
-    assert_eq!(bundle.profiles().len(), 3);
+    assert_eq!(bundle.profiles().unwrap().len(), 3);
     assert_eq!(bundle.overlay_count(), 2);
 
     let p20 = bundle

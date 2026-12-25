@@ -1,7 +1,7 @@
 use onec_form_tool::brace::{self, Node};
 use onec_form_tool::bundle::{
     self, CompiledBundle, ProfileSelector, compile_bundle_85_from_data,
-    compile_range_bundle_85_from_data,
+    compile_bundle_851_from_data, compile_range_bundle_85_from_data,
 };
 use onec_form_tool::container;
 use onec_form_tool::epf;
@@ -112,12 +112,36 @@ fn range_85_resolves_selectors_and_keeps_83_profiles() {
         ProfileSelector::new().platform("8.5.4").format("4/59"),
         ProfileSelector::new().platform("8.5.4").xml_schema("2.22"),
         ProfileSelector::new().platform("8.5.4").compat("8.5.4"),
-        ProfileSelector::new().format("4/59"),
         ProfileSelector::new().xml_schema("2.22"),
         ProfileSelector::new().compat("8.5.4"),
     ] {
         let p = b.resolve(&sel).unwrap_or_else(|e| panic!("{sel:?}: {e}"));
         assert_eq!(p.id, "platform-8.5.4", "{sel:?}");
+    }
+    for platform in ["8.5.1", "8.5.1.1664", "8.5.2", "8.5.3"] {
+        let p = b
+            .resolve(&ProfileSelector::new().platform(platform))
+            .unwrap();
+        assert_eq!(p.id, "platform-8.5.1", "{platform}");
+        assert_eq!(p.format, "4/59");
+        assert_eq!(p.xml_schema, "2.21");
+        assert_eq!(p.platform_range, ">=8.5.1,<8.5.4");
+        assert_eq!(p.compat, vec!["8.5.1".to_string()]);
+        assert_eq!(p.layout.platform_version, "80501");
+        assert_eq!(p.layout.binary_version_major, 216);
+        assert_eq!(p.layout.binary_version_minor, 0);
+        assert_eq!(p.layout.form_layout, 59);
+    }
+    for sel in [
+        ProfileSelector::new().platform("8.5.1").format("4/59"),
+        ProfileSelector::new().platform("8.5.1").xml_schema("2.21"),
+        ProfileSelector::new().platform("8.5.1").compat("8.5.1"),
+        ProfileSelector::new().format("4/59").xml_schema("2.21"),
+        ProfileSelector::new().xml_schema("2.21"),
+        ProfileSelector::new().compat("8.5.1"),
+    ] {
+        let p = b.resolve(&sel).unwrap_or_else(|e| panic!("{sel:?}: {e}"));
+        assert_eq!(p.id, "platform-8.5.1", "{sel:?}");
     }
     for platform in ["8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27"] {
         let old = b
@@ -127,12 +151,19 @@ fn range_85_resolves_selectors_and_keeps_83_profiles() {
         assert_ne!(old.format, "4/59");
     }
     for sel in [
-        // 8.5.1/8.5 уже не входят в platform_range >=8.5.4,<8.6.
+        // 8.5.0 не входит в диапазон 8.5.1, 8.5 — тем более; 8.5.4 идёт
+        // только в свой профиль.
         ProfileSelector::new().platform("8.5"),
-        ProfileSelector::new().platform("8.5.1"),
+        ProfileSelector::new().platform("8.5.0"),
         ProfileSelector::new().platform("8.6"),
+        ProfileSelector::new().platform("8.3.28"),
+        ProfileSelector::new().platform("8.4"),
         ProfileSelector::new().platform("8.5.4").compat("8.5"),
+        ProfileSelector::new().platform("8.5.4").xml_schema("2.21"),
         ProfileSelector::new().compat("8.5"),
+        ProfileSelector::new().platform("8.5.1").xml_schema("2.22"),
+        ProfileSelector::new().platform("8.5.1").compat("8.5.4"),
+        ProfileSelector::new().format("4/59"),
         ProfileSelector::new().platform("8.5.4").format("4/50"),
         ProfileSelector::new().platform("8.5.4").xml_schema("2.20"),
         ProfileSelector::new().platform("8.5.4").compat("8.3.27"),
@@ -165,10 +196,11 @@ fn range_85_compilation_is_deterministic_and_covers_catalog() {
         root().join("tools/platform_logform_catalog_8322.json"),
         root().join("tools/platform_logform_catalog_8323.json"),
         root().join("tools/platform_logform_catalog_8327.json"),
+        root().join("tools/platform_logform_catalog_851.json"),
         root().join("tools/platform_logform_catalog_85.json"),
     );
     let (a, cov) = compile_range_bundle_85_from_data(
-        args.0, &args.1, &args.2, &args.3, &args.4, &args.5, &args.6,
+        args.0, &args.1, &args.2, &args.3, &args.4, &args.5, &args.6, &args.7,
     )
     .unwrap_or_else(|e| panic!("сборка: {e}"));
     let (b2, cov2) = compile_range_bundle_85_from_data(
@@ -178,6 +210,7 @@ fn range_85_compilation_is_deterministic_and_covers_catalog() {
         &root().join("tools/platform_logform_catalog_8322.json"),
         &root().join("tools/platform_logform_catalog_8323.json"),
         &root().join("tools/platform_logform_catalog_8327.json"),
+        &root().join("tools/platform_logform_catalog_851.json"),
         &root().join("tools/platform_logform_catalog_85.json"),
     )
     .unwrap();
@@ -186,14 +219,15 @@ fn range_85_compilation_is_deterministic_and_covers_catalog() {
         a,
         std::fs::read(fixture("platform-range-8.3.20-8.5.v8fb")).unwrap()
     );
-    assert_eq!((cov.profiles, cov.overlays), (4, 2));
-    assert_eq!((cov2.profiles, cov2.overlays), (4, 2));
+    assert_eq!((cov.profiles, cov.overlays), (5, 2));
+    assert_eq!((cov2.profiles, cov2.overlays), (5, 2));
     for (coverage, expected, label) in [
         (&cov.coverage_8320, (65, 2272), "8.3.20"),
         (&cov.coverage_8321, (66, 2384), "8.3.21"),
         (&cov.coverage_8322, (66, 2384), "8.3.22"),
         (&cov.coverage_8323, (66, 2404), "8.3.23"),
         (&cov.coverage_8327, (66, 2405), "8.3.27"),
+        (&cov.coverage_851, (68, 2859), "8.5.1"),
         (&cov.coverage_854, (69, 2939), "8.5.4"),
     ] {
         assert_eq!(
@@ -205,12 +239,12 @@ fn range_85_compilation_is_deterministic_and_covers_catalog() {
     // Проверка SHA-256 фикстуры через public helper.
     assert_eq!(
         bundle::sha256_hex(&a),
-        "14fdc2b58b7e30feec95701b03c59201c7898223ebb0e8fda2d464200fc9d312"
+        "6b646ac2aafe346051fc985a1509112d55165bbc901324543b1f9625936181e5"
     );
-    // Старая 8.3-фикстура не меняется.
+    // 8.3-бандл детерминирован и совпадает с профильным файлом.
     assert_eq!(
         bundle::sha256_hex(&std::fs::read(release("platform-range-8.3.20-8.3.27.v8fb")).unwrap()),
-        "ad9251a4e5f1818aba519766181b7bf8c43394b19dd7d0a00ff2b744e8f96aaf"
+        "4e1eacce5ae0e657c4154d9c2e139ef3076098f86f69b6fc646541814ccf865b"
     );
 }
 
@@ -228,14 +262,14 @@ fn only_85_bundle_compilation_is_deterministic_and_covers_catalog() {
     );
     assert_eq!(
         bundle::sha256_hex(&a),
-        "10acfdc6a2798154f3fec4db086179925dfcb1d44d305dd84e1f16f0e6b05846"
+        "2bc77c73e1bc0a0d4aa8767a39f7453fdb95b4004a69b3836524a0f61b0be74c"
     );
     assert_eq!((cov.object_types, cov.properties), (69, 2939));
     assert_eq!(cov, cov2);
 
     let bundle = CompiledBundle::load_file(release("platform-8.5.4.v8fb")).unwrap();
     assert_eq!(bundle.platform_range(), ">=8.5.4,<8.6");
-    assert_eq!(bundle.profiles().len(), 1);
+    assert_eq!(bundle.profiles().unwrap().len(), 1);
     assert_eq!(bundle.overlay_count(), 0);
     for platform in ["8.5.4", "8.5.4.2071", "8.5.4.2072"] {
         let p = bundle
@@ -256,6 +290,60 @@ fn only_85_bundle_compilation_is_deterministic_and_covers_catalog() {
                 .resolve(&ProfileSelector::new().platform(platform))
                 .is_err(),
             "8.5-only бандл не должен содержать профиль под {platform}"
+        );
+    }
+}
+
+#[test]
+fn only_851_bundle_compilation_is_deterministic_and_covers_catalog() {
+    let data = root().join("data");
+    let catalog851 = root().join("tools/platform_logform_catalog_851.json");
+    let (a, cov) =
+        compile_bundle_851_from_data(&data, &catalog851).unwrap_or_else(|e| panic!("{e}"));
+    let (b, cov2) = compile_bundle_851_from_data(&data, &catalog851).unwrap();
+    assert_eq!(a, b, "сборка --only-851 должна быть детерминирована");
+    assert_eq!(
+        a,
+        std::fs::read(release("platform-8.5.1.v8fb")).unwrap(),
+        "--only-851 должен совпадать с фикстурой platform-8.5.1.v8fb"
+    );
+    assert_eq!(
+        bundle::sha256_hex(&a),
+        "340bc609dce3b692fa868a515c3e28b503e661473ac90c1ba688f80fa9c2a3e9"
+    );
+    assert_eq!((cov.object_types, cov.properties), (68, 2859));
+    assert_eq!(cov, cov2);
+
+    let bundle = CompiledBundle::load_file(release("platform-8.5.1.v8fb")).unwrap();
+    assert_eq!(bundle.platform_range(), ">=8.5.1,<8.5.4");
+    assert_eq!(bundle.profiles().unwrap().len(), 1);
+    assert_eq!(bundle.overlay_count(), 0);
+    for platform in ["8.5.1", "8.5.1.1664", "8.5.2", "8.5.3"] {
+        let p = bundle
+            .resolve(&ProfileSelector::new().platform(platform))
+            .unwrap();
+        assert_eq!(p.id, "platform-8.5.1");
+        assert_eq!(p.platform_range, ">=8.5.1,<8.5.4");
+        assert_eq!(p.format, "4/59");
+        assert_eq!(p.xml_schema, "2.21");
+        assert_eq!(p.compat, vec!["8.5.1".to_string()]);
+        assert_eq!(p.layout.platform_version, "80501");
+        assert_eq!(p.layout.form_layout, 59);
+        assert_eq!(p.layout.form_format, 4);
+        p.validate().unwrap();
+    }
+    let sel = ProfileSelector::new()
+        .platform("8.5.1.1664")
+        .format("4/59")
+        .xml_schema("2.21")
+        .compat("8.5.1");
+    assert_eq!(bundle.resolve(&sel).unwrap().id, "platform-8.5.1");
+    for platform in ["8.3.20", "8.3.23", "8.3.27", "8.5", "8.5.0", "8.5.4", "8.6"] {
+        assert!(
+            bundle
+                .resolve(&ProfileSelector::new().platform(platform))
+                .is_err(),
+            "8.5.1-only бандл не должен содержать профиль под {platform}"
         );
     }
 }
@@ -310,6 +398,73 @@ fn bundle_build_only_85_cli_is_deterministic_and_mutually_exclusive() {
         vec!["--range", "--only-85"],
         vec!["--range-85", "--only-85"],
         vec!["--range", "--range-85"],
+        vec!["--only-85", "--only-851"],
+    ] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_bundle-build"))
+            .args(flags.iter())
+            .current_dir(root())
+            .output()
+            .unwrap();
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{flags:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bundle_build_only_851_cli_is_deterministic_and_mutually_exclusive() {
+    let dir = std::env::temp_dir().join(format!(
+        "onec-form-tool-851-cli-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_a = dir.join("a.v8fb");
+    let out_b = dir.join("b.v8fb");
+    for out in [&out_a, &out_b] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_bundle-build"))
+            .args([
+                "--only-851",
+                "--data",
+                root().join("data").to_str().unwrap(),
+                "--catalog",
+                root()
+                    .join("tools/platform_logform_catalog.json")
+                    .to_str()
+                    .unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ])
+            .current_dir(root())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "bundle-build --only-851: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            stdout.contains("профиль 8.5.1: 68 object_types / 2859 свойств")
+                && stdout.contains("platform-8.5.1"),
+            "{stdout}"
+        );
+    }
+    let a = std::fs::read(&out_a).unwrap();
+    let b = std::fs::read(&out_b).unwrap();
+    assert_eq!(bundle::sha256_hex(&a), bundle::sha256_hex(&b));
+    assert_eq!(a, std::fs::read(release("platform-8.5.1.v8fb")).unwrap());
+    for flags in [
+        vec!["--range", "--only-851"],
+        vec!["--range-85", "--only-851"],
+        vec!["--only-85", "--only-851"],
     ] {
         let result = std::process::Command::new(env!("CARGO_BIN_EXE_bundle-build"))
             .args(flags.iter())
@@ -367,6 +522,103 @@ fn builds_459_types_and_features_match_platform_golden_form0() {
         );
         assert!(props.len() >= 36 + 22, "хвост формы 36 слотов");
     }
+}
+
+#[test]
+fn builds_851_features_match_platform_golden_form0() {
+    let b = bundle();
+    let profile = b
+        .resolve(&ProfileSelector::new().platform("8.5.1"))
+        .unwrap();
+    profile.validate().unwrap();
+    let bytes = epf::build_epf_bytes(&fixture("Oracle851Features.xml"), profile).unwrap();
+    let ours = container::read_container(&bytes).unwrap();
+    let gold = container::read_epf(&fixture("Oracle851Features.epf")).unwrap();
+    assert_eq!(
+        form0_of(&ours),
+        form0_of(&gold),
+        "Oracle851Features.xml: form0 должен совпадать с golden платформы 8.5.1"
+    );
+    let form0 = form0_of(&ours);
+    let props = props_of(&form0);
+    assert_eq!(props[0], Node::atom("59"));
+    assert_eq!(
+        ours.iter().find(|e| e.name == "version").unwrap().data,
+        gold.iter().find(|e| e.name == "version").unwrap().data
+    );
+    let version = parse_brace(&ours.iter().find(|e| e.name == "version").unwrap().data);
+    assert_eq!(
+        brace::write(&version).replace(['\r', '\n'], ""),
+        "{{216,0,{80501,0}}}"
+    );
+    assert_eq!(
+        header_of(&ours),
+        header_of(&gold),
+        "Oracle851Features.xml: дескриптор формы должен совпадать с golden 8.5.1"
+    );
+    assert!(props.len() >= 36 + 22);
+    assert_eq!(
+        bundle::sha256_hex(&std::fs::read(fixture("Oracle851Features.epf")).unwrap()),
+        "d84409f9dd11bcba83f3226f73f3cee9a31a10dd35903f673d56be9e6acb2d98"
+    );
+}
+
+#[test]
+fn profile_851_rejects_representable_document_field_and_supports_4_59_features() {
+    let b = bundle();
+    let p851 = b
+        .resolve(&ProfileSelector::new().platform("8.5.1"))
+        .unwrap();
+    p851.validate().unwrap();
+    let field = r#"<InputField name="F1" id="200"><DataPath>Данные</DataPath></InputField>"#;
+    let err = expect_err(
+        p851,
+        &minimal_xml(
+            "2.21",
+            r#"<RepresentableDocumentField name="R1" id="200"/>"#,
+            "",
+        ),
+        "RepresentableDocumentField на 8.5.1",
+    );
+    assert!(
+        err.contains("RepresentableDocumentField") && err.contains("не поддержан"),
+        "{err}"
+    );
+    // TextSize и вложенный Table в 8.5.1 поддержаны (как в 8.5.4).
+    let xml = minimal_xml(
+        "2.21",
+        r#"<InputField name="F1" id="200"><DataPath>Данные</DataPath><TextSize>Reduced</TextSize><Table name="T9" id="210"><ChildItems><InputField name="F9" id="211"><DataPath>Данные</DataPath></InputField></ChildItems></Table></InputField>"#,
+        "",
+    );
+    let built = build_min(p851, &xml).expect("8.5.1: TextSize + вложенный Table");
+    assert!(brace::write(&built.form0).contains("{59,"));
+    // Панели RowActionsPanel/SelectedItemsActionsPanel отвергаются и в 8.5.1.
+    let err = expect_err(
+        p851,
+        &minimal_xml("2.21", r#"<RowActionsPanel name="RAP1" id="300"/>"#, ""),
+        "RowActionsPanel на 8.5.1",
+    );
+    assert!(
+        err.contains("RowActionsPanel")
+            && (err.contains("не поддерживается платформой")
+                || err.contains("не поддержан платформой")),
+        "{err}"
+    );
+    // F6: текст ошибки для 8.5.1 не должен ссылаться на платформу 8.5.4.
+    assert!(
+        err.contains("8.5.1") && !err.contains("8.5.4"),
+        "ошибка должна указывать профиль 8.5.1: {err}"
+    );
+    // 2.21 принимается, 2.22 отвергается как более новая.
+    build_min(p851, &minimal_xml("2.21", field, "")).expect("2.21 -> 8.5.1");
+    build_min(p851, &minimal_xml("2.13", field, "")).expect("2.13 -> 8.5.1");
+    let err = expect_err(p851, &minimal_xml("2.22", field, ""), "2.22 -> 8.5.1");
+    assert!(err.contains("новее") && err.contains("2.22"), "{err}");
+    let err = epf::build_epf_bytes(&fixture("Oracle459Features.xml"), p851).unwrap_err();
+    assert!(
+        err.contains("новее") && err.contains("2.22"),
+        "MetaDataObject 2.22 -> 8.5.1: {err}"
+    );
 }
 
 #[test]
@@ -1200,6 +1452,74 @@ fn new_85_features_build_and_old_profiles_reject_them() {
         assert!(
             err.contains(needle) && (err.contains("не поддержано") || err.contains("не поддержан")),
             "8.3.27 '{needle}': {err}"
+        );
+    }
+}
+
+#[test]
+fn raw39_picture_field_color_updates_both_slots_in_4_59() {
+    let b = bundle();
+    let expected = Node::List(vec![
+        Node::atom("4"),
+        Node::atom("0"),
+        Node::List(vec![Node::atom("255")]),
+        Node::atom("0"),
+    ]);
+    for (platform, xml_ver, color_tag) in [
+        ("8.5.1", "2.21", "PictureColor"),
+        ("8.5.4", "2.22", "TextColor"),
+    ] {
+        let p = b
+            .resolve(&ProfileSelector::new().platform(platform))
+            .unwrap();
+        let tpl = p.templates["PictureField"].as_list().unwrap();
+        let tpl_raw39 = tpl[39].as_list().expect("шаблонный raw39 — список");
+        assert_eq!(tpl_raw39.len(), 26, "{platform}: длина raw39");
+        let child = format!(
+            r#"<PictureField name="P1" id="200"><DataPath>Данные</DataPath><{color_tag}>#FF0000</{color_tag}></PictureField>"#
+        );
+        let built = build_min(p, &minimal_xml(xml_ver, &child, "")).unwrap();
+        let body = single_item_body(&built.form0);
+        let raw39 = body[39].as_list().unwrap();
+        assert_eq!(raw39.len(), 26, "{platform}: длина raw39 в форме");
+        assert_eq!(raw39[10], expected, "{platform}: слот 10");
+        assert_eq!(raw39[25], expected, "{platform}: слот 25");
+        // Контроль: слоты шаблона не совпадают с записанным цветом.
+        assert_ne!(tpl_raw39[10], expected, "{platform}: шаблонный слот 10");
+    }
+}
+
+#[test]
+fn raw39_picture_field_color_rejects_non_template_len_in_4_59() {
+    let b = bundle();
+    for (platform, xml_ver, color_tag) in [
+        ("8.5.1", "2.21", "PictureColor"),
+        ("8.5.4", "2.22", "TextColor"),
+    ] {
+        let mut p = b
+            .resolve(&ProfileSelector::new().platform(platform))
+            .unwrap()
+            .clone();
+        let tpl = p
+            .templates
+            .get_mut("PictureField")
+            .unwrap()
+            .as_list_mut()
+            .unwrap();
+        let raw39 = tpl[39].as_list_mut().expect("шаблонный raw39 — список");
+        assert_eq!(raw39.len(), 26, "{platform}: длина raw39");
+        raw39.push(Node::atom("0"));
+        let child = format!(
+            r#"<PictureField name="P1" id="200"><DataPath>Данные</DataPath><{color_tag}>#FF0000</{color_tag}></PictureField>"#
+        );
+        let err = expect_err(
+            &p,
+            &minimal_xml(xml_ver, &child, ""),
+            "PictureField color при raw39 длины 27",
+        );
+        assert!(
+            err.contains("raw39 вне шаблона"),
+            "{platform}: ожидалась ошибка «raw39 вне шаблона», получено: {err}"
         );
     }
 }

@@ -25,13 +25,13 @@ onec-form-tool собирает внешние обработки 1С (.epf) и 
 
 Инструменты:
 - build — собрать .epf/.erf из исходника XML (source обязателен). Выбор бандла:
-  * авто-режим: target (например 8.3.23, 8.5.4, 8.5.4.2072) — бандл выбирается по bundles.json, \
+  * авто-режим: target (например 8.3.23, 8.5.1, 8.5.4, 8.5.4.2072) — бандл выбирается по bundles.json, \
 проверяется sha256 и при необходимости скачивается в кэш; допустимы bundle_url, cache_dir, offline, refresh. \
 Авто-режим несовместим с platform, bundle и непустыми ONEC_FORM_BUNDLE/EPF_TOOL_BUNDLE.
   * ручной режим: bundle (путь к локальному .v8fb) или env ONEC_FORM_BUNDLE/EPF_TOOL_BUNDLE (приоритет \
 bundle > ONEC_FORM_BUNDLE > EPF_TOOL_BUNDLE); platform выбирает профиль по версии; без target/platform — \
 профиль по умолчанию. Ручной режим сеть не использует; bundle_url/cache_dir/offline/refresh запрещены.
-  * селекторы профиля в обоих режимах: format (4/49, 4/50, 4/59), xml (2.13–2.16, 2.20, 2.22), compat.
+  * селекторы профиля в обоих режимах: format (4/49, 4/50, 4/59), xml (2.13–2.16, 2.20, 2.21, 2.22), compat.
   * output по умолчанию build/<Имя>.epf; config — каталог конфигурации для DynamicList/ссылок.
   * output не должен совпадать с исходником, файлом бандла или файлом config и находиться \
 внутри каталога config или каталога кэша авто-режима (bundles.json, .source, .v8fb) — \
@@ -271,7 +271,7 @@ bytes, bundle и profile (id, platform, format, xml_schema, compat, overlays, la
         },
         "target": {
             "type": "string",
-            "description": "Авто-режим платформы: целевая версия (8.3.23, 8.5.4, 8.5.4.2072, …). Выбирает бандл по bundles.json. Несовместим с platform, bundle и непустыми ONEC_FORM_BUNDLE/EPF_TOOL_BUNDLE."
+            "description": "Авто-режим платформы: целевая версия (8.3.23, 8.5.1, 8.5.4, 8.5.4.2072, …). Выбирает бандл по bundles.json. Несовместим с platform, bundle и непустыми ONEC_FORM_BUNDLE/EPF_TOOL_BUNDLE."
         },
         "platform": {
             "type": "string",
@@ -303,7 +303,7 @@ bytes, bundle и profile (id, platform, format, xml_schema, compat, overlays, la
         },
         "xml": {
             "type": "string",
-            "description": "Селектор профиля: версия XML-схемы исходника (2.13, 2.14, 2.15, 2.16, 2.20, 2.22)."
+            "description": "Селектор профиля: версия XML-схемы исходника (2.13, 2.14, 2.15, 2.16, 2.20, 2.21, 2.22)."
         },
         "compat": {
             "type": "string",
@@ -327,8 +327,8 @@ bytes, bundle и profile (id, platform, format, xml_schema, compat, overlays, la
 
 fn platforms_tool() -> Tool {
     let description = "\
-Справка о поддержке платформ и бандлов: покрытые диапазоны (8.3.20–8.3.27, 8.5.4–8.5.x), имена .v8fb, \
-профили, форматы форм, XML-схемы, непокрытые версии (включая <8.3.20 и 8.3.28–8.4.x), дефолтный \
+Справка о поддержке платформ и бандлов: покрытые диапазоны (8.3.20–8.3.27, 8.5.1–8.5.x), имена .v8fb, \
+профили, форматы форм, XML-схемы, непокрытые версии (включая <8.3.20, 8.3.28–8.4.x и 8.5.0), дефолтный \
 bundle_url, каталог кэша, режимы и селекторы профиля. Аргументов не требует.";
     Tool::new(
         "platforms".to_string(),
@@ -462,8 +462,9 @@ fn run_inspect_bundle(args: Map<String, Value>) -> Result<Value, String> {
     let path = PathBuf::from(trimmed);
     build_api::validate_bundle_extension(&path)?;
     let bundle = CompiledBundle::load_file(&path)?;
-    let profiles: Vec<Value> = bundle
-        .resolved_variants()
+    let resolved = bundle.resolved_variants()?;
+    let profiles: Vec<Value> = resolved
+        .iter()
         .map(|profile| ProfileSummary::from_profile(profile).to_json())
         .collect();
     Ok(json!({
@@ -503,6 +504,17 @@ fn platforms_info() -> Value {
                 "notes": "8.3.24–8.3.26 покрыты диапазоном базы 8.3.23 (>=8.3.23,<8.3.28), но отдельно платформой не проверялись; их значения не входят в compat. 8.3.22 и 8.3.27 поставляются overlay-обновлениями."
             },
             {
+                "bundle": "platform-8.5.1.v8fb",
+                "platform_range": ">=8.5.1,<8.5.4",
+                "platforms": "8.5.1–8.5.3",
+                "profiles": [
+                    {"platform": "8.5.1", "format": "4/59", "xml_schema": "2.21"}
+                ],
+                "formats": ["4/59"],
+                "xml_schemas": ["2.21"],
+                "notes": "8.5.1–8.5.3 покрыты профилем 8.5.1 (4/59, XML 2.21); RepresentableDocumentField платформой 8.5.1 не поддерживается."
+            },
+            {
                 "bundle": "platform-8.5.4.v8fb",
                 "platform_range": ">=8.5.4,<8.6",
                 "platforms": "8.5.4–8.5.x",
@@ -511,14 +523,14 @@ fn platforms_info() -> Value {
                 ],
                 "formats": ["4/59"],
                 "xml_schemas": ["2.22"],
-                "notes": "Покрывает 8.5.4 и последующие 8.5.x (<8.6); 8.5.0–8.5.3 не покрыты."
+                "notes": "Покрывает 8.5.4 и последующие 8.5.x (<8.6); 8.5.0 не покрыта."
             }
         ],
-        "uncovered": ["8.3.0–8.3.19 (<8.3.20)", "8.3.28–8.4.x", "8.5.0–8.5.3", "8.6+"],
+        "uncovered": ["8.3.0–8.3.19 (<8.3.20)", "8.3.28–8.4.x", "8.5.0", "8.6+"],
         "profile_selectors": {
-            "platform": "версия платформы (например 8.3.23, 8.5.4.2072)",
+            "platform": "версия платформы (например 8.3.23, 8.5.1, 8.5.4.2072)",
             "format": ["4/49", "4/50", "4/59"],
-            "xml": ["2.13", "2.14", "2.15", "2.16", "2.20", "2.22"],
+            "xml": ["2.13", "2.14", "2.15", "2.16", "2.20", "2.21", "2.22"],
             "compat": "версия совместимости из compat выбранного профиля/overlay"
         },
         "modes": {
