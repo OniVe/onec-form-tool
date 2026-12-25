@@ -26,7 +26,7 @@ Designer XML. Для сборки не нужны установленная п�
 - ручной режим `--platform` / `--bundle` / переменные окружения — без сети и
   кэша;
 - MCP-сервер по stdio (`build`, `platforms`, `inspect_bundle`);
-- Windows и Unix, без телеметрии.
+- Windows, Linux и macOS, без телеметрии.
 
 ## Быстрый старт
 
@@ -67,7 +67,7 @@ onec-form-tool build src/epf/Имя.xml --target 8.3.23 --refresh
 - Кэш привязан к источнику; по умолчанию лежит в
   `%LOCALAPPDATA%\onec-form-tool\bundles` (Windows) или
   `$XDG_CACHE_HOME/onec-form-tool/bundles` / `$HOME/.cache/onec-form-tool/bundles`
-  (Unix).
+  (Linux и macOS).
 - Манифест не подписан: sha256 и размер (если `size` указан в манифесте)
   защищают целостность бандла, но источник должен быть доверенным (HTTPS или
   локальный каталог).
