@@ -34,7 +34,7 @@
 
 - Сборка/кэш: `target/`, `build/`, `.local/` — gitignored.
 - `npm/vendor/`, `npm/node_modules/`, `docs/planning/` — gitignored.
-- `bench/`, `reports/` — локальные, не коммитить.
+- `reports/` — локальный, не коммитить; стенд производительности — `tests/bench/`.
 - Generated/extracted, бандлы, v8fb-фикстуры, golden (кроме синтетики) — не править вручную.
 - `data/**` — generated (`gen-data`/`oracle-schema`).
 - `tools/platform_logform_catalog*.json` — extracted (`extract-platform-model`).
@@ -96,7 +96,7 @@ cd npm && node scripts/validate-server.js
 
 ### Никогда
 - Не коммитить и не печатать секреты, токены, ключи, `~/.npmrc`.
-- Не коммитить gitignored-пути и локальные `bench/`, `reports/`.
+- Не коммитить gitignored-пути и локальный `reports/`.
 - Не править вручную generated/бандлы/фикстуры/golden (см. «Границы»).
 - Не запускать `npm publish`, `gh release`, `mcp-publisher` и не пушить тег `v*` без явного запроса владельца.
 - Не использовать реальную сеть в тестах.
