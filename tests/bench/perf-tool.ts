@@ -2,12 +2,13 @@
 /**
  * tests/bench/perf-tool.ts — воспроизводимый бенчмарк onec-form-tool (release).
  *
- * Матрица: 22 корневых фикстуры tests/fixtures/Oracle*.xml на применимых профилях:
+ * Матрица: 23 корневых фикстуры tests/fixtures/Oracle*.xml на применимых профилях:
  *   Oracle449*          -> 8.3.20 (bundle platform-range-8.3.20-8.3.27.v8fb)
  *   Oracle8321Features  -> 8.3.21 (range bundle)
  *   Oracle8322Features  -> 8.3.22 (range bundle)
  *   Oracle450*          -> 8.3.23 и 8.3.27 (range bundle); Oracle450Overlay — только 8.3.27
  *                          (на 8.3.20/8.3.23 свойство ViewStatusLocation не поддержано, см. tests/profile_450.rs)
+ *   Oracle851Features   -> 8.5.1 (bundle platform-8.5.1.v8fb)
  *   Oracle459*          -> 8.5.4 (bundle platform-8.5.4.v8fb)
  * --config обязателен для фикстур со ссылками/DynamicList (определено тестами src/epf.rs):
  *   Oracle449DynamicList, Oracle449Features, Oracle449Form, Oracle449FormKinds -> tests/fixtures/cf
@@ -62,6 +63,7 @@ const BIN = "target/release/onec-form-tool.exe";
 const FIXTURES_DIR = "tests/fixtures";
 const RANGE_BUNDLE = "profiles/platform-range-8.3.20-8.3.27.v8fb";
 const BUNDLE_854 = "profiles/platform-8.5.4.v8fb";
+const BUNDLE_851 = "profiles/platform-8.5.1.v8fb";
 const DEFAULT_TIMEOUT_MS = 120000;
 
 function arg(name: string, fallback: string): string {
@@ -129,6 +131,7 @@ function profilesFor(name: string): Array<[string, string]> {
   if (name.startsWith("Oracle449")) return [["8.3.20", RANGE_BUNDLE]];
   if (name.startsWith("Oracle8321")) return [["8.3.21", RANGE_BUNDLE]];
   if (name.startsWith("Oracle8322")) return [["8.3.22", RANGE_BUNDLE]];
+  if (name.startsWith("Oracle851")) return [["8.5.1", BUNDLE_851]];
   if (name.startsWith("Oracle450")) {
     if (name === "Oracle450Overlay") return [["8.3.27", RANGE_BUNDLE]];
     return [
@@ -186,7 +189,7 @@ function validateFile(rel: string): void {
 function captureInputs(fixtures: string[]) {
   return {
     binary: { path: BIN, ...sha256File(BIN) },
-    bundles: [RANGE_BUNDLE, BUNDLE_854].map((b) => ({ path: b, ...sha256File(b) })),
+    bundles: [RANGE_BUNDLE, BUNDLE_854, BUNDLE_851].map((b) => ({ path: b, ...sha256File(b) })),
     fixtures: fixtures.map((f) => ({ path: `${FIXTURES_DIR}/${f}`, ...sha256File(`${FIXTURES_DIR}/${f}`) })),
   };
 }
@@ -274,12 +277,13 @@ function main() {
   validateFile(BIN);
   validateFile(RANGE_BUNDLE);
   validateFile(BUNDLE_854);
+  validateFile(BUNDLE_851);
 
   const fixtures = readdirSync(resolve(ROOT, FIXTURES_DIR))
     .filter((f) => /^Oracle.*\.xml$/.test(f))
     .sort();
-  if (fixtures.length !== 22) {
-    throw new Error(`ожидалось 22 корневых Oracle*.xml, найдено ${fixtures.length}`);
+  if (fixtures.length !== 23) {
+    throw new Error(`ожидалось 23 корневых Oracle*.xml, найдено ${fixtures.length}`);
   }
 
   const startedAt = new Date().toISOString();

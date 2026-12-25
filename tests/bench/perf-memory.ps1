@@ -23,10 +23,12 @@ $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Bin = Join-Path $Root "target/release/onec-form-tool.exe"
 $Range = "profiles/platform-range-8.3.20-8.3.27.v8fb"
 $B854 = "profiles/platform-8.5.4.v8fb"
+$B851 = "profiles/platform-8.5.1.v8fb"
 $Cases = @(
   @{ id = "Oracle449DynamicList@8.3.20"; args = @("build", "tests/fixtures/Oracle449DynamicList.xml", "--bundle", $Range, "--platform", "8.3.20", "--config", "tests/fixtures/cf") },
   @{ id = "Oracle450Features@8.3.23"; args = @("build", "tests/fixtures/Oracle450Features.xml", "--bundle", $Range, "--platform", "8.3.23") },
-  @{ id = "Oracle459Types@8.5.4"; args = @("build", "tests/fixtures/Oracle459Types.xml", "--bundle", $B854, "--platform", "8.5.4") }
+  @{ id = "Oracle459Types@8.5.4"; args = @("build", "tests/fixtures/Oracle459Types.xml", "--bundle", $B854, "--platform", "8.5.4") },
+  @{ id = "Oracle851Features@8.5.1"; args = @("build", "tests/fixtures/Oracle851Features.xml", "--bundle", $B851, "--platform", "8.5.1") }
 )
 $Tmp = Join-Path ([System.IO.Path]::GetTempPath()) ("onec-form-tool-perf-mem-" + [System.Guid]::NewGuid().ToString("N"))
 $OutAbs = if ([System.IO.Path]::IsPathRooted($Out)) { $Out } else { Join-Path $Root $Out }
