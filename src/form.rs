@@ -1558,17 +1558,21 @@ impl<'a> Builder<'a> {
                         .get(RAW39_ROOT)
                         .and_then(Node::as_list)
                         .map(|list| list.to_vec());
-                    if let Some(mut updated) = raw39.filter(|l| l.len() == RAW39_TEMPLATE_LEN) {
-                        // В 4/59 (8.5.x) PictureField.TextColor/PictureColor
-                        // меняют два вложенных слота raw39 (индексы
-                        // RAW39_COLOR_SLOT_A/B), а oracle-схема хранит только
-                        // общий путь [RAW39_ROOT]. Шаблонный список raw39
-                        // имеет длину RAW39_TEMPLATE_LEN.
-                        updated[RAW39_COLOR_SLOT_A] = value.clone();
-                        updated[RAW39_COLOR_SLOT_B] = value.clone();
-                        body[RAW39_ROOT] = Node::List(updated);
-                        return Ok(());
-                    }
+                    let mut updated =
+                        raw39
+                            .filter(|l| l.len() == RAW39_TEMPLATE_LEN)
+                            .ok_or_else(|| {
+                                format!("форма {}: {ctx}.{name}: raw39 вне шаблона", self.desc.name)
+                            })?;
+                    // В 4/59 (8.5.x) PictureField.TextColor/PictureColor
+                    // меняют два вложенных слота raw39 (индексы
+                    // RAW39_COLOR_SLOT_A/B), а oracle-схема хранит только
+                    // общий путь [RAW39_ROOT]. Шаблонный список raw39
+                    // имеет длину RAW39_TEMPLATE_LEN.
+                    updated[RAW39_COLOR_SLOT_A] = value.clone();
+                    updated[RAW39_COLOR_SLOT_B] = value.clone();
+                    body[RAW39_ROOT] = Node::List(updated);
+                    return Ok(());
                 }
                 self.set_oracle_paths(body, &op.paths, value, ctx, name)
             }

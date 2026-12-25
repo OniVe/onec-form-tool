@@ -20,7 +20,7 @@
 | Установка | `cargo fetch --locked` | Rust 1.89+; Node ≥ 22 для `npm/` |
 | Сборка | `cargo build --release --locked` | `target/release/onec-form-tool`; офлайн — `--offline` |
 | Тесты | `cargo test --locked` | Без сети: `cargo test --offline -j 1` |
-| Один тест | `cargo test --locked --test cli bundle_build_is_deterministic` | Фильтр — подстрока; таргеты — `tests/*.rs` (`cli`, `cli_auto`, `mcp`) |
+| Один тест | `cargo test --locked --test cli bundle_build_is_deterministic` | Фильтр — подстрока; таргеты — `tests/*.rs` (например, `cli`, `cli_auto`, `mcp`) |
 | Тесты npm | `cd npm && node --test` | Без сети |
 | Один тест npm | `cd npm && node --test test/binary.test.mjs` | `npm/test/*.test.mjs` |
 | Формат | `cargo fmt --all -- --check` | в CI |
@@ -71,7 +71,7 @@
 - Тег `vX.Y.Z` совпадает с версией.
 - Изменения `src/build_api.rs` (CLI/MCP) покрывать тестами `cli`, `cli_auto`, `mcp`.
 - Actions в workflow — пин по SHA.
-- Не добавлять устаревшее расширение (см. `.github/workflows/ci.yml:145`): CI-grep падает.
+- Не добавлять устаревшее расширение (см. шаг «Verify release bundles and manifest» в `.github/workflows/ci.yml`): CI-grep падает.
 - Ошибка сети в `postinstall` не валит установку.
 - Тесты npm: temp-vendor через `ONEC_FORM_TOOL_VENDOR_ROOT`; `npm/vendor` не трогать.
 

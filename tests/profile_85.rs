@@ -1488,3 +1488,38 @@ fn raw39_picture_field_color_updates_both_slots_in_4_59() {
         assert_ne!(tpl_raw39[10], expected, "{platform}: шаблонный слот 10");
     }
 }
+
+#[test]
+fn raw39_picture_field_color_rejects_non_template_len_in_4_59() {
+    let b = bundle();
+    for (platform, xml_ver, color_tag) in [
+        ("8.5.1", "2.21", "PictureColor"),
+        ("8.5.4", "2.22", "TextColor"),
+    ] {
+        let mut p = b
+            .resolve(&ProfileSelector::new().platform(platform))
+            .unwrap()
+            .clone();
+        let tpl = p
+            .templates
+            .get_mut("PictureField")
+            .unwrap()
+            .as_list_mut()
+            .unwrap();
+        let raw39 = tpl[39].as_list_mut().expect("шаблонный raw39 — список");
+        assert_eq!(raw39.len(), 26, "{platform}: длина raw39");
+        raw39.push(Node::atom("0"));
+        let child = format!(
+            r#"<PictureField name="P1" id="200"><DataPath>Данные</DataPath><{color_tag}>#FF0000</{color_tag}></PictureField>"#
+        );
+        let err = expect_err(
+            &p,
+            &minimal_xml(xml_ver, &child, ""),
+            "PictureField color при raw39 длины 27",
+        );
+        assert!(
+            err.contains("raw39 вне шаблона"),
+            "{platform}: ожидалась ошибка «raw39 вне шаблона», получено: {err}"
+        );
+    }
+}
