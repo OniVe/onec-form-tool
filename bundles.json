@@ -3,8 +3,8 @@
   "bundles": [
     {
       "file": "platform-range-8.3.20-8.3.27.v8fb",
-      "sha256": "4ab62bbb0f513829d7be169f354f1f0459eadd5248ffe4ee03d02f62dbd9856b",
-      "size": 174504,
+      "sha256": "4e1eacce5ae0e657c4154d9c2e139ef3076098f86f69b6fc646541814ccf865b",
+      "size": 143066,
       "platform_range": ">=8.3.20,<8.3.28"
     },
     {

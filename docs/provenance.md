@@ -37,17 +37,22 @@ Apache-2.0 ([LICENSE-MIT](../LICENSE-MIT), [LICENSE-APACHE](../LICENSE-APACHE)).
 
 | Файл | Назначение | SHA-256 | Размер, байт |
 |---|---|---|---|
-| `profiles/platform-range-8.3.20-8.3.27.v8fb` | релизный 8.3-бандл | `4ab62bbb0f513829d7be169f354f1f0459eadd5248ffe4ee03d02f62dbd9856b` | 174504 |
+| `profiles/platform-range-8.3.20-8.3.27.v8fb` | релизный 8.3-бандл | `4e1eacce5ae0e657c4154d9c2e139ef3076098f86f69b6fc646541814ccf865b` | 143066 |
 | `profiles/platform-8.5.1.v8fb` | релизный 8.5.1-бандл | `340bc609dce3b692fa868a515c3e28b503e661473ac90c1ba688f80fa9c2a3e9` | 47225 |
 | `profiles/platform-8.5.4.v8fb` | релизный 8.5.4-бандл | `2bc77c73e1bc0a0d4aa8767a39f7453fdb95b4004a69b3836524a0f61b0be74c` | 47583 |
 | `tests/fixtures/platform-8.3.20.v8fb` | test-only, 8.3.20 | `c693dc22b923c2da543d49ef3258de730d0f5cd33f39299f27649679fb1debb0` | 42020 |
 | `tests/fixtures/platform-8.3.20-v1.v8fb` | test-only, 8.3.20, формат v1 | `2ab9c97674e554f439fb0817555106716a41417f10828b426380992ce0313b5d` | 386495 |
-| `tests/fixtures/platform-range-8.3.20-8.5.v8fb` | test-only, combined | `8b93f24f86a40b8736fb55e6cd319e29c0675e653c623487f620a85f02c2d5b3` | 269052 |
+| `tests/fixtures/platform-range-8.3.20-8.5.v8fb` | test-only, combined | `6b646ac2aafe346051fc985a1509112d55165bbc901324543b1f9625936181e5` | 210930 |
 
 Бандлы `profiles/*.v8fb` и `tests/fixtures/*.v8fb` (кроме
 `platform-8.3.20-v1.v8fb`) собраны в формате `.v8fb` v2 с per-section
 raw-deflate-сжатием секций (уровень `Compression::best()` flate2, детерминированно;
-несжимаемые секции хранятся raw). Загрузчик читает v1 и v2; `bundle-build`
+несжимаемые секции хранятся raw). В v2 одинаковые по `(name, raw bytes)` секции
+двух и более базовых профилей выносятся в общие shared-секции с зарезервированным
+`owner = ""` (content-addressed дедупликация; overlay-секции остаются
+owner-specific). Range-бандл содержит 21 секцию вместо 34, combined-фикстура —
+33 вместо 54; одиночные бандлы 8.5.1/8.5.4 и `platform-8.3.20.v8fb` не изменились.
+Загрузчик читает v1, старые v2 без shared и v2 с shared; `bundle-build`
 выпускает только v2. Сохранённый `platform-8.3.20-v1.v8fb` — прежний v1-бандл
 (386495 байт) для теста обратной совместимости чтения.
 

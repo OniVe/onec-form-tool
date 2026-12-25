@@ -362,7 +362,8 @@ cd npm && node scripts/validate-server.js
 
 - `src/main.rs` — CLI; `src/build_api.rs` — общая логика CLI и MCP;
 - `src/mcp.rs` — stdio MCP-сервер; `src/auto_bundle.rs` — авто-режим, кэш и
-  загрузка бандлов; `src/bundle.rs` — `.v8fb` v2 (per-section deflate, чтение v1);
+  загрузка бандлов; `src/bundle.rs` — `.v8fb` v2 (per-section deflate,
+  shared-секции, чтение v1);
 - `src/form.rs`, `src/epf.rs`, `src/container.rs`, `src/xml.rs`,
   `src/brace.rs` — сборка форм, контейнер EPF/ERF, XML и скобочный формат;
 - `src/bin/` — `bundle-build`, `gen-data`, `oracle-schema`,

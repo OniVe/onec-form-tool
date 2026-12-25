@@ -566,7 +566,7 @@ fn inspect_bundle_reports_metadata_and_profiles() {
         "payload_sha256 должен совпадать с фактическим SHA-256 payload"
     );
     assert_eq!(value["overlays"], 2);
-    assert_eq!(value["sections"], 34);
+    assert_eq!(value["sections"], 21);
     let profiles = value["profiles"].as_array().unwrap();
     assert_eq!(
         profiles.len(),

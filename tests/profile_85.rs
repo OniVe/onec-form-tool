@@ -239,12 +239,12 @@ fn range_85_compilation_is_deterministic_and_covers_catalog() {
     // Проверка SHA-256 фикстуры через public helper.
     assert_eq!(
         bundle::sha256_hex(&a),
-        "8b93f24f86a40b8736fb55e6cd319e29c0675e653c623487f620a85f02c2d5b3"
+        "6b646ac2aafe346051fc985a1509112d55165bbc901324543b1f9625936181e5"
     );
     // 8.3-бандл детерминирован и совпадает с профильным файлом.
     assert_eq!(
         bundle::sha256_hex(&std::fs::read(release("platform-range-8.3.20-8.3.27.v8fb")).unwrap()),
-        "4ab62bbb0f513829d7be169f354f1f0459eadd5248ffe4ee03d02f62dbd9856b"
+        "4e1eacce5ae0e657c4154d9c2e139ef3076098f86f69b6fc646541814ccf865b"
     );
 }
 

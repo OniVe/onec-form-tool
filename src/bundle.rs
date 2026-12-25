@@ -28,7 +28,7 @@ use flate2::write::DeflateEncoder;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -62,6 +62,8 @@ const SECTION_STD_PICTURES: &str = "std_pictures";
 const SECTION_STD_COMMANDS: &str = "std_commands";
 const SECTION_ATTRS_SETTINGS: &str = "attrs_settings";
 const SECTION_LAYOUT: &str = "profile_layout";
+/// Зарезервированный владелец shared-секций в manifest v2: пустая строка.
+const SHARED_OWNER: &str = "";
 
 const REQUIRED_SECTIONS: &[&str] = &[
     SECTION_TEMPLATES,
@@ -1194,7 +1196,7 @@ impl CompiledBundle {
         let mut profile_ids: HashMap<&str, &ManifestProfile> = HashMap::new();
         let mut profile_ranges: HashMap<&str, PlatformRange> = HashMap::new();
         for p in &manifest.profiles {
-            if p.id.is_empty() {
+            if p.id.trim().is_empty() {
                 return Err("V8FB: пустой profile_id в manifest".into());
             }
             if profile_ids.insert(p.id.as_str(), p).is_some() {
@@ -1205,7 +1207,7 @@ impl CompiledBundle {
         }
         let mut overlay_ids: HashMap<&str, &ManifestOverlay> = HashMap::new();
         for o in &manifest.overlays {
-            if o.id.is_empty() {
+            if o.id.trim().is_empty() {
                 return Err("V8FB: пустой overlay_id в manifest".into());
             }
             if profile_ids.contains_key(o.id.as_str()) {
@@ -1263,7 +1265,17 @@ impl CompiledBundle {
         let mut overlay_section_counts: HashMap<&str, usize> = HashMap::new();
         for section in &manifest.sections {
             let owner = section.owner.as_str();
-            if !profile_ids.contains_key(owner) && !overlay_ids.contains_key(owner) {
+            let is_shared = owner.is_empty();
+            if is_shared {
+                // owner="" зарезервирован под shared-секции только в v2;
+                // в v1 пустой владелец запрещён.
+                if version != FORMAT_VERSION {
+                    return Err(format!(
+                        "V8FB: секция '{}': owner=\"\" (shared) недопустим в формате v1",
+                        section.name
+                    ));
+                }
+            } else if !profile_ids.contains_key(owner) && !overlay_ids.contains_key(owner) {
                 return Err(format!(
                     "V8FB: секция '{}' ссылается на неизвестного владельца '{}'",
                     section.name, section.owner
@@ -1302,6 +1314,12 @@ impl CompiledBundle {
                 .insert((owner, section.name.as_str()), data)
                 .is_some()
             {
+                if is_shared {
+                    return Err(format!(
+                        "V8FB: дублирующаяся shared-секция '{}' (owner=\"\")",
+                        section.name
+                    ));
+                }
                 return Err(format!(
                     "V8FB: дублирующаяся секция {}:{}",
                     section.owner, section.name
@@ -1335,7 +1353,9 @@ impl CompiledBundle {
 
         for entry in &manifest.profiles {
             for required in REQUIRED_SECTIONS {
-                if !section_data.contains_key(&(entry.id.as_str(), *required)) {
+                let has_owner_section = section_data.contains_key(&(entry.id.as_str(), *required));
+                let has_shared_section = section_data.contains_key(&(SHARED_OWNER, *required));
+                if !has_owner_section && !has_shared_section {
                     return Err(format!(
                         "V8FB: у профиля '{}' нет секции '{required}'",
                         entry.id
@@ -1652,8 +1672,16 @@ impl CompiledBundle {
     fn base_sections(&self, idx: usize) -> Result<HashMap<&str, Cow<'_, [u8]>>, String> {
         let entry = &self.manifest_profiles[idx];
         let mut sections = HashMap::new();
+        // Сначала секции конкретного профиля (они перекрывают shared), затем
+        // shared-секции для имён, не перекрытых владельцем. Распаковка shared
+        // остаётся ленивой: перекрытая shared-секция не декодируется.
         for section in &self.manifest_sections {
             if section.owner == entry.id {
+                sections.insert(section.name.as_str(), self.decode_section_slice(section)?);
+            }
+        }
+        for section in &self.manifest_sections {
+            if section.owner == SHARED_OWNER && !sections.contains_key(section.name.as_str()) {
                 sections.insert(section.name.as_str(), self.decode_section_slice(section)?);
             }
         }
@@ -3358,6 +3386,92 @@ type EncodedProfilesLayout = (
     Vec<u8>,
 );
 
+struct LogicalSectionGroup {
+    owner: String,
+    is_overlay: bool,
+    sections: Vec<(&'static str, Vec<u8>)>,
+}
+
+impl LogicalSectionGroup {
+    fn base(owner: &str, sections: Vec<(&'static str, Vec<u8>)>) -> Self {
+        Self {
+            owner: owner.to_string(),
+            is_overlay: false,
+            sections,
+        }
+    }
+
+    fn overlay(owner: &str, sections: Vec<(&'static str, Vec<u8>)>) -> Self {
+        Self {
+            owner: owner.to_string(),
+            is_overlay: true,
+            sections,
+        }
+    }
+}
+
+/// Собирает payload и таблицу секций из логических секций владельцев.
+///
+/// Одинаковые по `(name, raw bytes)` секции, встречающиеся у двух и более
+/// базовых профилей, выносятся в одну shared-секцию с `owner = ""`
+/// (сжимается один раз, дубликаты в payload не попадают). Shared-имя
+/// уникально: при нескольких разных вариантах одного имени shared выбирается
+/// первый встретившийся вариант с повторами, остальные остаются у владельцев.
+/// Overlay-секции в shared не переносятся. Порядок обхода групп и секций
+/// детерминирован; при отсутствии дубликатов результат совпадает с
+/// последовательной записью секций владельцев.
+fn assemble_logical_sections(
+    groups: &[LogicalSectionGroup],
+) -> Result<(Vec<ManifestSection>, Vec<u8>), String> {
+    let mut base_variants: HashMap<&'static str, Vec<(Vec<u8>, usize)>> = HashMap::new();
+    for group in groups.iter().filter(|group| !group.is_overlay) {
+        for (name, data) in &group.sections {
+            let variants = base_variants.entry(*name).or_default();
+            match variants.iter_mut().find(|(bytes, _)| bytes == data) {
+                Some((_, count)) => *count += 1,
+                None => variants.push((data.clone(), 1)),
+            }
+        }
+    }
+    let mut shared_by_name: HashMap<&'static str, Vec<u8>> = HashMap::new();
+    for group in groups.iter().filter(|group| !group.is_overlay) {
+        for (name, data) in &group.sections {
+            if shared_by_name.contains_key(name) {
+                continue;
+            }
+            let repeated = base_variants.get(name).is_some_and(|variants| {
+                variants
+                    .iter()
+                    .any(|(bytes, count)| bytes == data && *count >= 2)
+            });
+            if repeated {
+                shared_by_name.insert(*name, data.clone());
+            }
+        }
+    }
+
+    let mut payload = Vec::new();
+    let mut sections = Vec::new();
+    let mut emitted_shared: HashSet<&'static str> = HashSet::new();
+    for group in groups {
+        for (name, data) in &group.sections {
+            let use_shared = !group.is_overlay
+                && shared_by_name
+                    .get(name)
+                    .is_some_and(|shared| shared.as_slice() == data.as_slice());
+            if use_shared {
+                if !emitted_shared.insert(name) {
+                    continue;
+                }
+                push_section(&mut payload, &mut sections, SHARED_OWNER, name, data)?;
+            } else {
+                push_section(&mut payload, &mut sections, &group.owner, name, data)?;
+            }
+        }
+    }
+    Ok((sections, payload))
+}
+
 fn encode_profiles_layout(
     profiles: &[PlatformProfile],
     bundle_range: &PlatformRange,
@@ -3365,9 +3479,8 @@ fn encode_profiles_layout(
     if profiles.is_empty() {
         return Err("V8FB: нельзя собрать бандл без профилей".into());
     }
-    let mut payload = Vec::new();
     let mut manifest_profiles = Vec::with_capacity(profiles.len());
-    let mut sections = Vec::new();
+    let mut groups = Vec::with_capacity(profiles.len());
     for profile in profiles {
         profile.validate()?;
         if !profile.overlays.is_empty() {
@@ -3397,10 +3510,12 @@ fn encode_profiles_layout(
             compat: profile.compat.clone(),
             overlays: Vec::new(),
         });
-        for (name, data) in encode_profile_sections(profile)? {
-            push_section(&mut payload, &mut sections, &profile.id, name, &data)?;
-        }
+        groups.push(LogicalSectionGroup::base(
+            &profile.id,
+            encode_profile_sections(profile)?,
+        ));
     }
+    let (sections, payload) = assemble_logical_sections(&groups)?;
     Ok((manifest_profiles, Vec::new(), sections, payload))
 }
 
@@ -4318,19 +4433,6 @@ pub fn compile_range_bundle_from_data(
     let target_range_23 = validate_manifest_profile_meta(&range_8323, &bundle_range)?;
     validate_overlay_meta(&overlay_27, &range_8323, &target_range_23)?;
 
-    let mut payload = Vec::new();
-    let mut sections = Vec::new();
-    let append_sections = |payload: &mut Vec<u8>,
-                           sections: &mut Vec<ManifestSection>,
-                           owner: &str,
-                           data: Vec<(&'static str, Vec<u8>)>|
-     -> Result<(), String> {
-        for (name, bytes) in data {
-            push_section(payload, sections, owner, name, &bytes)?;
-        }
-        Ok(())
-    };
-
     if !profile_8320.overlays.is_empty()
         || !profile_8321.overlays.is_empty()
         || !profile_8322.overlays.is_empty()
@@ -4341,19 +4443,8 @@ pub fn compile_range_bundle_from_data(
             "V8FB: исходные профили для диапазонной сборки не должны иметь overlays".into(),
         );
     }
-    append_sections(
-        &mut payload,
-        &mut sections,
-        &profile_8320.id,
-        encode_profile_sections(&profile_8320)?,
-    )?;
+    let sections_8320 = encode_profile_sections(&profile_8320)?;
     let base_sections_21 = encode_profile_sections(&profile_8321)?;
-    append_sections(
-        &mut payload,
-        &mut sections,
-        &profile_8321.id,
-        base_sections_21.clone(),
-    )?;
     let diff_sections = |base: &[(&'static str, Vec<u8>)],
                          full: Vec<(&'static str, Vec<u8>)>|
      -> Vec<(&'static str, Vec<u8>)> {
@@ -4375,30 +4466,20 @@ pub fn compile_range_bundle_from_data(
     if overlay_sections_22.is_empty() {
         return Err("V8FB: overlay 8.3.22 не содержит отличий от базы 8.3.21".into());
     }
-    append_sections(
-        &mut payload,
-        &mut sections,
-        overlay_id_22,
-        overlay_sections_22,
-    )?;
     let base_sections_23 = encode_profile_sections(&profile_8323)?;
-    append_sections(
-        &mut payload,
-        &mut sections,
-        &profile_8323.id,
-        base_sections_23.clone(),
-    )?;
     let full_sections_27 = encode_profile_sections(&profile_8327)?;
     let overlay_sections_27 = diff_sections(&base_sections_23, full_sections_27);
     if overlay_sections_27.is_empty() {
         return Err("V8FB: overlay 8.3.27 не содержит отличий от базы 8.3.23".into());
     }
-    append_sections(
-        &mut payload,
-        &mut sections,
-        overlay_id_27,
-        overlay_sections_27,
-    )?;
+    let groups = [
+        LogicalSectionGroup::base(&profile_8320.id, sections_8320),
+        LogicalSectionGroup::base(&profile_8321.id, base_sections_21),
+        LogicalSectionGroup::overlay(overlay_id_22, overlay_sections_22),
+        LogicalSectionGroup::base(&profile_8323.id, base_sections_23),
+        LogicalSectionGroup::overlay(overlay_id_27, overlay_sections_27),
+    ];
+    let (sections, payload) = assemble_logical_sections(&groups)?;
 
     let manifest = Manifest {
         bundle_id: "platform-range-8.3.20-8.3.28".to_string(),
@@ -4596,22 +4677,8 @@ pub fn compile_range_bundle_85_from_data(
     let r23 = validate_manifest_profile_meta(&m23, &bundle_range)?;
     validate_overlay_meta(&ov27, &m23, &r23)?;
 
-    let mut payload = Vec::new();
-    let mut sections = Vec::new();
-    let append = |payload: &mut Vec<u8>,
-                  sections: &mut Vec<ManifestSection>,
-                  owner: &str,
-                  data: Vec<(&'static str, Vec<u8>)>|
-     -> Result<(), String> {
-        for (name, bytes) in data {
-            push_section(payload, sections, owner, name, &bytes)?;
-        }
-        Ok(())
-    };
     let s20 = encode_profile_sections(&p20)?;
-    append(&mut payload, &mut sections, &p20.id, s20)?;
     let s21 = encode_profile_sections(&p21)?;
-    append(&mut payload, &mut sections, &p21.id, s21.clone())?;
     let s22 = encode_profile_sections(&p22)?;
     let diff = |base: &[(&'static str, Vec<u8>)], full: Vec<(&'static str, Vec<u8>)>| {
         full.into_iter()
@@ -4627,26 +4694,23 @@ pub fn compile_range_bundle_85_from_data(
     if o22.is_empty() {
         return Err("V8FB: overlay 8.3.22 не содержит отличий от базы 8.3.21".into());
     }
-    append(&mut payload, &mut sections, oid22, o22)?;
     let s23 = encode_profile_sections(&p23)?;
-    append(&mut payload, &mut sections, &p23.id, s23.clone())?;
     let o27 = diff(&s23, encode_profile_sections(&p27)?);
     if o27.is_empty() {
         return Err("V8FB: overlay 8.3.27 не содержит отличий от базы 8.3.23".into());
     }
-    append(&mut payload, &mut sections, oid27, o27)?;
-    append(
-        &mut payload,
-        &mut sections,
-        &p851.id,
-        encode_profile_sections(&p851)?,
-    )?;
-    append(
-        &mut payload,
-        &mut sections,
-        &p85.id,
-        encode_profile_sections(&p85)?,
-    )?;
+    let s851 = encode_profile_sections(&p851)?;
+    let s85 = encode_profile_sections(&p85)?;
+    let groups = [
+        LogicalSectionGroup::base(&p20.id, s20),
+        LogicalSectionGroup::base(&p21.id, s21),
+        LogicalSectionGroup::overlay(oid22, o22),
+        LogicalSectionGroup::base(&p23.id, s23),
+        LogicalSectionGroup::overlay(oid27, o27),
+        LogicalSectionGroup::base(&p851.id, s851),
+        LogicalSectionGroup::base(&p85.id, s85),
+    ];
+    let (sections, payload) = assemble_logical_sections(&groups)?;
     let manifest = Manifest {
         bundle_id: "platform-range-8.3.20-8.5".to_string(),
         platform_range: ">=8.3.20,<8.6".to_string(),
@@ -7074,5 +7138,596 @@ mod tests {
             Some("11111111-2222-3333-4444-555555555555")
         );
         assert_eq!(lazy.to_bytes().unwrap(), bytes);
+    }
+
+    fn manifest_from_bytes(bytes: &[u8]) -> (u16, Manifest) {
+        let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
+        let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+        let manifest_raw = &bytes[HEADER_LEN..HEADER_LEN + manifest_len];
+        let (manifest_body, _) = manifest_raw.split_at(manifest_raw.len() - 32);
+        (version, decode_manifest(manifest_body, version).unwrap())
+    }
+
+    fn payload_of(bytes: &[u8]) -> &[u8] {
+        let manifest_len = u32::from_le_bytes(bytes[6..10].try_into().unwrap()) as usize;
+        &bytes[HEADER_LEN + manifest_len..]
+    }
+
+    fn push_stored_section(
+        payload: &mut Vec<u8>,
+        sections: &mut Vec<ManifestSection>,
+        owner: &str,
+        name: &str,
+        stored: &[u8],
+        encoding: u8,
+        raw_len: u32,
+    ) {
+        let offset = payload.len() as u32;
+        let len = stored.len() as u32;
+        let sha256 = hash32(stored);
+        payload.extend_from_slice(stored);
+        sections.push(ManifestSection {
+            owner: owner.to_string(),
+            name: name.to_string(),
+            offset,
+            len,
+            sha256,
+            encoding,
+            raw_len,
+        });
+    }
+
+    fn shared_bundle_from_sections(
+        profile: &PlatformProfile,
+        sections_data: Vec<(&'static str, Vec<u8>)>,
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, data) in sections_data {
+            push_section(&mut payload, &mut sections, SHARED_OWNER, name, &data).unwrap();
+        }
+        let manifest = Manifest {
+            bundle_id: profile.id.clone(),
+            platform_range: profile.platform_range.clone(),
+            profiles: vec![manifest_profile(profile)],
+            overlays: Vec::new(),
+            sections,
+        };
+        assemble_bundle(&manifest, &payload).unwrap()
+    }
+
+    fn shared_bundle_from_stored_sections(
+        profile: &PlatformProfile,
+        stored: Vec<(&'static str, Vec<u8>, u8, u32)>,
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, bytes, encoding, raw_len) in stored {
+            push_stored_section(
+                &mut payload,
+                &mut sections,
+                SHARED_OWNER,
+                name,
+                &bytes,
+                encoding,
+                raw_len,
+            );
+        }
+        let manifest = Manifest {
+            bundle_id: profile.id.clone(),
+            platform_range: profile.platform_range.clone(),
+            profiles: vec![manifest_profile(profile)],
+            overlays: Vec::new(),
+            sections,
+        };
+        assemble_bundle(&manifest, &payload).unwrap()
+    }
+
+    #[test]
+    fn range_and_combined_fixtures_use_shared_sections() {
+        let expected_shared = [
+            SECTION_ITEM_META,
+            SECTION_CONTEXTS,
+            SECTION_COLOR_MAPS,
+            SECTION_EVENTS,
+            SECTION_STD_PICTURES,
+            SECTION_STD_COMMANDS,
+            SECTION_ATTRS_SETTINGS,
+        ];
+        for rel in [
+            "profiles/platform-range-8.3.20-8.3.27.v8fb",
+            "tests/fixtures/platform-range-8.3.20-8.5.v8fb",
+        ] {
+            let bytes = std::fs::read(repo_path(rel)).unwrap();
+            let (version, manifest) = manifest_from_bytes(&bytes);
+            assert_eq!(version, FORMAT_VERSION, "{rel}");
+            let payload = payload_of(&bytes);
+            let shared_names: Vec<&str> = manifest
+                .sections
+                .iter()
+                .filter(|section| section.owner == SHARED_OWNER)
+                .map(|section| section.name.as_str())
+                .collect();
+            let unique: BTreeSet<&str> = shared_names.iter().copied().collect();
+            assert_eq!(
+                unique.len(),
+                shared_names.len(),
+                "{rel}: shared имена уникальны"
+            );
+            for name in expected_shared {
+                assert!(unique.contains(name), "{rel}: нет shared-секции '{name}'");
+            }
+            let mut shared_raw: HashMap<&str, Vec<u8>> = HashMap::new();
+            for section in manifest
+                .sections
+                .iter()
+                .filter(|section| section.owner == SHARED_OWNER)
+            {
+                let stored = &payload
+                    [section.offset as usize..section.offset as usize + section.len as usize];
+                let raw = decode_section_payload(section, stored).unwrap();
+                shared_raw.insert(section.name.as_str(), raw.into_owned());
+            }
+            let base_ids: BTreeSet<&str> =
+                manifest.profiles.iter().map(|p| p.id.as_str()).collect();
+            for section in &manifest.sections {
+                if !base_ids.contains(section.owner.as_str()) {
+                    continue;
+                }
+                let Some(shared) = shared_raw.get(section.name.as_str()) else {
+                    continue;
+                };
+                let stored = &payload
+                    [section.offset as usize..section.offset as usize + section.len as usize];
+                let raw = decode_section_payload(section, stored).unwrap();
+                assert_ne!(
+                    raw.as_ref(),
+                    shared.as_slice(),
+                    "{rel}: секция {}:{} дублирует shared '{}'",
+                    section.owner,
+                    section.name,
+                    section.name
+                );
+            }
+            let strict = CompiledBundle::from_bytes(&bytes).unwrap();
+            let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+            assert_eq!(
+                lazy.section_count(),
+                manifest.sections.len(),
+                "{rel}: section_count включает shared"
+            );
+            assert_eq!(
+                lazy.resolved_variants().unwrap(),
+                strict.resolved_variants().unwrap(),
+                "{rel}: strict/lazy"
+            );
+            assert_eq!(strict.to_bytes().unwrap(), bytes, "{rel}: round-trip");
+        }
+    }
+
+    #[test]
+    fn logical_sections_dedup_shared_and_keep_overlays_owner_specific() {
+        let groups = [
+            LogicalSectionGroup::base(
+                "p1",
+                vec![
+                    (SECTION_EVENTS, b"shared-events".to_vec()),
+                    (SECTION_CONTEXTS, b"p1-contexts".to_vec()),
+                ],
+            ),
+            LogicalSectionGroup::base(
+                "p2",
+                vec![
+                    (SECTION_EVENTS, b"shared-events".to_vec()),
+                    (SECTION_CONTEXTS, b"p2-contexts".to_vec()),
+                ],
+            ),
+            LogicalSectionGroup::overlay("ov", vec![(SECTION_EVENTS, b"shared-events".to_vec())]),
+        ];
+        let (sections, payload) = assemble_logical_sections(&groups).unwrap();
+        let view: Vec<(&str, &str, Vec<u8>)> = sections
+            .iter()
+            .map(|section| {
+                let stored = &payload
+                    [section.offset as usize..section.offset as usize + section.len as usize];
+                let raw = decode_section_payload(section, stored)
+                    .unwrap()
+                    .into_owned();
+                (section.owner.as_str(), section.name.as_str(), raw)
+            })
+            .collect();
+        assert_eq!(
+            view,
+            vec![
+                (SHARED_OWNER, SECTION_EVENTS, b"shared-events".to_vec()),
+                ("p1", SECTION_CONTEXTS, b"p1-contexts".to_vec()),
+                ("p2", SECTION_CONTEXTS, b"p2-contexts".to_vec()),
+                ("ov", SECTION_EVENTS, b"shared-events".to_vec()),
+            ]
+        );
+
+        // Без дубликатов порядок и владельцы совпадают с последовательной записью.
+        let single = [LogicalSectionGroup::base(
+            "solo",
+            vec![
+                (SECTION_TEMPLATES, b"t".to_vec()),
+                (SECTION_EVENTS, b"e".to_vec()),
+            ],
+        )];
+        let (sections, payload) = assemble_logical_sections(&single).unwrap();
+        let mut expected_sections = Vec::new();
+        let mut expected_payload = Vec::new();
+        push_section(
+            &mut expected_payload,
+            &mut expected_sections,
+            "solo",
+            SECTION_TEMPLATES,
+            b"t",
+        )
+        .unwrap();
+        push_section(
+            &mut expected_payload,
+            &mut expected_sections,
+            "solo",
+            SECTION_EVENTS,
+            b"e",
+        )
+        .unwrap();
+        assert_eq!(sections.len(), expected_sections.len());
+        for (got, want) in sections.iter().zip(&expected_sections) {
+            assert_eq!(
+                (
+                    got.owner.as_str(),
+                    got.name.as_str(),
+                    got.offset,
+                    got.len,
+                    got.sha256
+                ),
+                (
+                    want.owner.as_str(),
+                    want.name.as_str(),
+                    want.offset,
+                    want.len,
+                    want.sha256
+                )
+            );
+        }
+        assert_eq!(payload, expected_payload);
+    }
+
+    #[test]
+    fn shared_section_resolution_priority_shared_owner_overlay() {
+        let base = fixture_profile();
+        let mut shared_events = base.events.clone();
+        shared_events.insert(
+            "SharedOnlyEvent".into(),
+            "aaaaaaaa-1111-2222-3333-444444444444".into(),
+        );
+        let mut owner_events = base.events.clone();
+        owner_events.insert(
+            "OwnerOnlyEvent".into(),
+            "bbbbbbbb-1111-2222-3333-444444444444".into(),
+        );
+        let mut overlay_events = owner_events.clone();
+        overlay_events.insert(
+            "OverlayOnlyEvent".into(),
+            "cccccccc-1111-2222-3333-444444444444".into(),
+        );
+        let overlay_id = "overlay-shared-priority";
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, data) in encode_profile_sections(&base).unwrap() {
+            let data = if name == SECTION_EVENTS {
+                encode_string_map(&shared_events).unwrap()
+            } else {
+                data
+            };
+            push_section(&mut payload, &mut sections, SHARED_OWNER, name, &data).unwrap();
+        }
+        let owner_data = encode_string_map(&owner_events).unwrap();
+        push_section(
+            &mut payload,
+            &mut sections,
+            &base.id,
+            SECTION_EVENTS,
+            &owner_data,
+        )
+        .unwrap();
+        let overlay_data = encode_string_map(&overlay_events).unwrap();
+        push_section(
+            &mut payload,
+            &mut sections,
+            overlay_id,
+            SECTION_EVENTS,
+            &overlay_data,
+        )
+        .unwrap();
+        let mut mp = manifest_profile(&base);
+        mp.overlays = vec![overlay_id.to_string()];
+        let ov = ManifestOverlay {
+            id: overlay_id.to_string(),
+            profile_id: mp.id.clone(),
+            platform: base.platform.clone(),
+            platform_range: base.platform_range.clone(),
+            format: base.format.clone(),
+            xml_schema: base.xml_schema.clone(),
+            compat: base.compat.clone(),
+        };
+        let manifest = Manifest {
+            bundle_id: base.id.clone(),
+            platform_range: base.platform_range.clone(),
+            profiles: vec![mp],
+            overlays: vec![ov],
+            sections,
+        };
+        let bytes = assemble_bundle(&manifest, &payload).unwrap();
+        let (_, parsed_manifest) = manifest_from_bytes(&bytes);
+        assert_eq!(
+            parsed_manifest
+                .sections
+                .iter()
+                .filter(|s| s.owner == SHARED_OWNER)
+                .count(),
+            10
+        );
+
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let base_profile = lazy.profiles().unwrap()[0].clone();
+        assert!(base_profile.events.contains_key("OwnerOnlyEvent"));
+        assert!(!base_profile.events.contains_key("SharedOnlyEvent"));
+        assert!(!base_profile.events.contains_key("OverlayOnlyEvent"));
+        assert_eq!(base_profile.contexts, base.contexts);
+        assert_eq!(base_profile.templates, base.templates);
+
+        let resolved = lazy.resolve_default().unwrap();
+        assert!(resolved.events.contains_key("OwnerOnlyEvent"));
+        assert!(resolved.events.contains_key("OverlayOnlyEvent"));
+        assert!(!resolved.events.contains_key("SharedOnlyEvent"));
+        assert_eq!(resolved.contexts, base.contexts);
+        assert_eq!(resolved.templates, base.templates);
+
+        let strict = CompiledBundle::from_bytes(&bytes).unwrap();
+        assert_eq!(strict.profiles().unwrap(), lazy.profiles().unwrap());
+        assert_eq!(
+            strict.resolve_default().unwrap(),
+            lazy.resolve_default().unwrap()
+        );
+        assert_eq!(strict.to_bytes().unwrap(), bytes);
+        assert_eq!(strict.section_count(), parsed_manifest.sections.len());
+    }
+
+    #[test]
+    fn shared_decode_is_lazy_and_skipped_when_overridden_by_owner() {
+        let first = fixture_profile();
+        let mut second = first.clone();
+        second.id = "platform-8.3.21".into();
+        second.platform = "8.3.21".into();
+        second.platform_range = ">=8.3.21,<8.3.22".into();
+        second.xml_schema = "2.14".into();
+        second.compat = vec!["8.3.21".into()];
+        second.layout.platform_version = "80321".into();
+
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (name, data) in encode_profile_sections(&first).unwrap() {
+            push_section(&mut payload, &mut sections, &first.id, name, &data).unwrap();
+        }
+        for (name, data) in encode_profile_sections(&second).unwrap() {
+            if name != SECTION_EVENTS {
+                push_section(&mut payload, &mut sections, &second.id, name, &data).unwrap();
+            }
+        }
+        let events_data = encode_string_map(&second.events).unwrap();
+        let (mut stored, encoding, raw_len) = encode_section_payload(&events_data).unwrap();
+        assert_eq!(encoding, SECTION_ENCODING_DEFLATE);
+        stored[0] ^= 0xff;
+        push_stored_section(
+            &mut payload,
+            &mut sections,
+            SHARED_OWNER,
+            SECTION_EVENTS,
+            &stored,
+            encoding,
+            raw_len,
+        );
+        let manifest = Manifest {
+            bundle_id: "lazy-shared".into(),
+            platform_range: ">=8.3.20,<8.3.22".into(),
+            profiles: vec![manifest_profile(&first), manifest_profile(&second)],
+            overlays: Vec::new(),
+            sections,
+        };
+        let bytes = assemble_bundle(&manifest, &payload).unwrap();
+
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let a = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.20"))
+            .unwrap();
+        assert_eq!(a.id, first.id);
+        assert_eq!(a.events, first.events);
+        let err = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.21"))
+            .unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = lazy.validate_all().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = lazy.to_bytes().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn shared_sections_fail_closed_on_invalid_structure_and_payload() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+
+        // Нет ни owner-specific, ни shared для обязательной секции.
+        let missing_events: Vec<(&'static str, Vec<u8>)> = original
+            .iter()
+            .filter(|(name, _)| *name != SECTION_EVENTS)
+            .cloned()
+            .collect();
+        let bytes = shared_bundle_from_sections(&profile, missing_events);
+        let err = CompiledBundle::from_bytes_lazy(&bytes).unwrap_err();
+        assert!(
+            err.contains("у профиля 'platform-8.3.20' нет секции 'events'"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("нет секции 'events'"), "{err}");
+
+        let valid = shared_bundle_from_sections(&profile, original.clone());
+        let (_, valid_manifest) = manifest_from_bytes(&valid);
+        let valid_payload = payload_of(&valid);
+
+        // Неизвестное имя shared-секции.
+        let mut unknown = valid_manifest.clone();
+        let last = unknown.sections.last().unwrap().clone();
+        unknown.sections.push(ManifestSection {
+            owner: SHARED_OWNER.into(),
+            name: "unknown_section".into(),
+            offset: last.offset,
+            len: 0,
+            sha256: hash32(&[]),
+            encoding: SECTION_ENCODING_RAW,
+            raw_len: 0,
+        });
+        let unknown_bytes = assemble_bundle(&unknown, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&unknown_bytes).unwrap_err();
+        assert!(err.contains("неизвестная секция"), "{err}");
+
+        // Дубликат shared с тем же именем.
+        let mut duplicate = valid_manifest.clone();
+        let shared_events = duplicate
+            .sections
+            .iter()
+            .find(|s| s.owner == SHARED_OWNER && s.name == SECTION_EVENTS)
+            .unwrap()
+            .clone();
+        duplicate.sections.push(shared_events);
+        let duplicate_bytes = assemble_bundle(&duplicate, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&duplicate_bytes).unwrap_err();
+        assert!(err.contains("дублирующаяся shared-секция"), "{err}");
+
+        // Неизвестный owner у секции.
+        let mut ghost = valid_manifest.clone();
+        ghost.sections[0].owner = "ghost".into();
+        let ghost_bytes = assemble_bundle(&ghost, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&ghost_bytes).unwrap_err();
+        assert!(err.contains("неизвестного владельца"), "{err}");
+
+        // Неверный len: секция выходит за payload/не совпадает по SHA.
+        let mut bad_len = valid_manifest.clone();
+        bad_len.sections[0].len += 1;
+        let bad_len_bytes = assemble_bundle(&bad_len, valid_payload).unwrap();
+        assert!(CompiledBundle::from_bytes_lazy(&bad_len_bytes).is_err());
+
+        // shared в v1 отвергается.
+        let v1_bytes = assemble_bundle_v1(&valid_manifest, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&v1_bytes).unwrap_err();
+        assert!(err.contains("v1") && err.contains("shared"), "{err}");
+
+        // Пустой profile_id/overlay_id отвергаются.
+        let mut empty_profile = valid_manifest.clone();
+        empty_profile.profiles[0].id = "  ".into();
+        let empty_profile_bytes = assemble_bundle(&empty_profile, valid_payload).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&empty_profile_bytes).unwrap_err();
+        assert!(err.contains("пустой profile_id"), "{err}");
+
+        let base_stored = stored_sections(original.clone());
+
+        // Битый deflate в shared: lazy-загрузка проходит, декодирование падает.
+        let mut stored = base_stored.clone();
+        {
+            let (_, bytes, encoding, _) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            assert_eq!(*encoding, SECTION_ENCODING_DEFLATE);
+            bytes[0] ^= 0xff;
+        }
+        let corrupt = shared_bundle_from_stored_sections(&profile, stored);
+        assert!(CompiledBundle::from_bytes_lazy(&corrupt).is_ok());
+        let lazy = CompiledBundle::from_bytes_lazy(&corrupt).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&corrupt).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+
+        // Усечённый deflate-поток shared.
+        let mut stored = base_stored.clone();
+        {
+            let (_, bytes, _, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            let new_len = bytes.len() / 2;
+            bytes.truncate(new_len);
+            assert!(*raw_len > new_len as u32);
+        }
+        let truncated = shared_bundle_from_stored_sections(&profile, stored);
+        assert!(CompiledBundle::from_bytes_lazy(&truncated).is_ok());
+        let err = CompiledBundle::from_bytes(&truncated).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let lazy = CompiledBundle::from_bytes_lazy(&truncated).unwrap();
+        assert!(lazy.resolve_default().is_err());
+
+        // Неверный raw_len у deflate shared.
+        let mut stored = base_stored.clone();
+        {
+            let (_, _, _, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            *raw_len += 1;
+        }
+        let bad_raw_len = shared_bundle_from_stored_sections(&profile, stored);
+        assert!(CompiledBundle::from_bytes_lazy(&bad_raw_len).is_ok());
+        let err = CompiledBundle::from_bytes(&bad_raw_len).unwrap_err();
+        assert!(
+            err.contains("raw_len") || err.contains("распаковано"),
+            "{err}"
+        );
+
+        // Неверный raw_len у raw shared отвергается уже при разборе manifest.
+        let mut stored = base_stored.clone();
+        {
+            let data = original
+                .iter()
+                .find(|(name, _)| *name == SECTION_EVENTS)
+                .map(|(_, data)| data.clone())
+                .unwrap();
+            let (_, bytes, encoding, raw_len) = section_mut(&mut stored, SECTION_EVENTS);
+            *bytes = data.clone();
+            *encoding = SECTION_ENCODING_RAW;
+            *raw_len = data.len() as u32;
+            *raw_len += 1;
+        }
+        let bad_raw = shared_bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes_lazy(&bad_raw).unwrap_err();
+        assert!(
+            err.contains("raw_len") && err.contains("encoding=raw"),
+            "{err}"
+        );
+
+        // Усечение файла shared-бандла.
+        let err = CompiledBundle::from_bytes_lazy(&valid[..valid.len() - 1]).unwrap_err();
+        assert!(
+            err.contains("размер файла") || err.contains("V8FB"),
+            "{err}"
+        );
     }
 }
