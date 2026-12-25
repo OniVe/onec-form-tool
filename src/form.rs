@@ -579,7 +579,7 @@ pub fn build_form(
         }
     }
 
-    let header = build_form_header(desc, owner_type_id, layout_codec);
+    let header = build_form_header(desc, owner_type_id, layout_codec, profile);
     let _ = owner_type_id;
     Ok(FormBuilt {
         header,
@@ -744,12 +744,22 @@ fn build_form_header(
     desc: &FormDescriptor,
     _owner_type_id: &str,
     layout_codec: FormLayoutCodec,
+    profile: &PlatformProfile,
 ) -> Node {
-    // Версия заголовка формы не вынесена в шаблоны профиля: v15 (новый
-    // объектный заголовок и class_body с двумя дополнительными полями)
-    // однозначно соответствует раскладке 4/59; для 4/49/4/50 остаётся v13.
-    // Согласованность раскладки/шаблонов проверяется в PlatformProfile::validate.
-    let v15 = layout_codec == FormLayoutCodec::V4_59;
+    // Версия заголовка формы не вынесена в шаблоны профиля: для 4/59
+    // платформа 8.5.1–8.5.3 (код 80501..80503) использует v14 (class_body
+    // с завершающим 0 и объектным заголовком v3), а 8.5.4+ (80504+) — v15
+    // (объектный заголовок v4 и два дополнительных поля class_body).
+    // Для 4/49/4/50 остаётся v13. Согласованность раскладки/шаблонов
+    // проверяется в PlatformProfile::validate.
+    let platform_code = profile.layout.platform_version.parse::<u32>().unwrap_or(0);
+    let header_version = match layout_codec {
+        FormLayoutCodec::V4_59 if platform_code >= 80504 => 15u8,
+        FormLayoutCodec::V4_59 => 14u8,
+        _ => 13u8,
+    };
+    let v14 = header_version == 14;
+    let v15 = header_version == 15;
     let mut obj = vec![
         Node::atom(if v15 { "4" } else { "3" }),
         Node::List(vec![
@@ -771,7 +781,7 @@ fn build_form_header(
     }
     let obj_header = Node::List(obj);
     let mut class_body = vec![
-        Node::atom(if v15 { "15" } else { "13" }),
+        Node::atom(header_version.to_string()),
         obj_header,
         Node::atom("0"),
         Node::atom("1"),
@@ -792,6 +802,8 @@ fn build_form_header(
     if v15 {
         class_body.push(Node::atom("0"));
         class_body.push(Node::atom("1"));
+    } else if v14 {
+        class_body.push(Node::atom("0"));
     }
     let inner = Node::List(vec![
         Node::atom("0"),
@@ -1526,6 +1538,33 @@ impl<'a> Builder<'a> {
             }
             "color" => {
                 let value = self.encode_color(el, ctx, name)?;
+                if self.layout_codec == FormLayoutCodec::V4_59
+                    && op.paths.len() == 1
+                    && op.paths[0].len() == 1
+                {
+                    let root = op.paths[0][0];
+                    let is_raw39 = body
+                        .get(root)
+                        .and_then(Node::as_list)
+                        .is_some_and(|list| list.len() > 25);
+                    if is_raw39 {
+                        // В 4/59 (8.5.x) PictureField.TextColor/PictureColor
+                        // меняют два вложенных слота raw39 (10 и 25), а
+                        // oracle-схема хранит только общий путь [39].
+                        let raw39 = body[root].as_list().unwrap().to_vec();
+                        if raw39.len() <= 25 {
+                            return Err(format!(
+                                "форма {}: {ctx}.{name}: raw39 вне шаблона",
+                                self.desc.name
+                            ));
+                        }
+                        let mut updated = raw39;
+                        updated[10] = value.clone();
+                        updated[25] = value.clone();
+                        body[root] = Node::List(updated);
+                        return Ok(());
+                    }
+                }
                 self.set_oracle_paths(body, &op.paths, value, ctx, name)
             }
             "font" => {
@@ -1941,11 +1980,21 @@ impl<'a> Builder<'a> {
                 self.desc.name
             ));
         };
-        Ok(Node::List(vec![
-            Node::atom("3"),
-            Node::atom(kind),
-            Node::List(vec![Node::atom(arg)]),
-        ]))
+        if self.layout_codec == FormLayoutCodec::V4_59 {
+            // 8.5.x (4/59) хранит цвет как 4-элементный список с повтором вида.
+            Ok(Node::List(vec![
+                Node::atom("4"),
+                Node::atom(kind.clone()),
+                Node::List(vec![Node::atom(arg)]),
+                Node::atom(kind),
+            ]))
+        } else {
+            Ok(Node::List(vec![
+                Node::atom("3"),
+                Node::atom(kind),
+                Node::List(vec![Node::atom(arg)]),
+            ]))
+        }
     }
 
     fn color_map_value(&self, kind: &str, key: &str) -> Option<i64> {

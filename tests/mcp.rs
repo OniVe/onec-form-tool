@@ -494,9 +494,25 @@ fn platforms_returns_supported_ranges_formats_and_defaults() {
         .find(|b| b["bundle"] == "platform-8.5.4.v8fb")
         .expect("бандл 8.5.4");
     assert_eq!(b854["platform_range"], ">=8.5.4,<8.6");
+    assert_eq!(b854["platforms"], "8.5.4–8.5.x");
     assert_eq!(b854["formats"], json!(["4/59"]));
     assert_eq!(b854["xml_schemas"], json!(["2.22"]));
     assert_eq!(b854["profiles"][0]["platform"], "8.5.4");
+    assert!(
+        b854["notes"].as_str().unwrap_or("").contains("8.5.0"),
+        "в notes 8.5.4 должна быть оговорка про 8.5.0: {b854}"
+    );
+    let b851 = bundles
+        .iter()
+        .find(|b| b["bundle"] == "platform-8.5.1.v8fb")
+        .expect("бандл 8.5.1");
+    assert_eq!(b851["platform_range"], ">=8.5.1,<8.5.4");
+    assert_eq!(b851["platforms"], "8.5.1–8.5.3");
+    assert_eq!(b851["formats"], json!(["4/59"]));
+    assert_eq!(b851["xml_schemas"], json!(["2.21"]));
+    assert_eq!(b851["profiles"][0]["platform"], "8.5.1");
+    assert_eq!(b851["profiles"][0]["format"], "4/59");
+    assert_eq!(b851["profiles"][0]["xml_schema"], "2.21");
 
     let uncovered: Vec<&str> = value["uncovered"]
         .as_array()
@@ -513,6 +529,19 @@ fn platforms_returns_supported_ranges_formats_and_defaults() {
     );
     assert!(uncovered.iter().any(|u| u.contains("8.5.0")));
     assert!(uncovered.iter().any(|u| u.contains("8.6")));
+    assert!(
+        uncovered
+            .iter()
+            .all(|u| !u.contains("8.5.1") && !u.contains("8.5.3")),
+        "8.5.1–8.5.3 больше не непокрыты: {uncovered:?}"
+    );
+    let xml_selectors: Vec<&str> = value["profile_selectors"]["xml"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(xml_selectors.contains(&"2.21"), "{xml_selectors:?}");
 }
 
 #[test]
@@ -610,6 +639,27 @@ fn inspect_bundle_reports_metadata_and_profiles() {
     assert_eq!(value["profiles"][0]["platform"], "8.5.4");
     assert_eq!(value["profiles"][0]["format"], "4/59");
     assert_eq!(value["profiles"][0]["xml_schema"], "2.22");
+
+    let b851 = release("platform-8.5.1.v8fb");
+    let result = client.call_tool(
+        "inspect_bundle",
+        json!({ "bundle": b851.to_string_lossy() }),
+    );
+    let value = success_json(&result);
+    assert_eq!(value["bundle_id"], "platform-8.5.1");
+    assert_eq!(value["platform_range"], ">=8.5.1,<8.5.4");
+    assert_eq!(
+        value["payload_sha256"],
+        payload_sha256_hex(&b851),
+        "payload_sha256 8.5.1 должен совпадать с фактическим"
+    );
+    assert_eq!(value["overlays"], 0);
+    assert_eq!(value["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(value["profiles"][0]["platform"], "8.5.1");
+    assert_eq!(value["profiles"][0]["format"], "4/59");
+    assert_eq!(value["profiles"][0]["xml_schema"], "2.21");
+    assert_eq!(value["profiles"][0]["compat"], json!(["8.5.1"]));
+    assert_eq!(value["profiles"][0]["layout"]["platform_version"], "80501");
 }
 
 #[test]
@@ -707,6 +757,11 @@ fn build_auto_from_local_publish_then_offline() {
         publish.join("platform-8.5.4.v8fb"),
     )
     .unwrap();
+    std::fs::copy(
+        release("platform-8.5.1.v8fb"),
+        publish.join("platform-8.5.1.v8fb"),
+    )
+    .unwrap();
     let cache = dir.join("cache");
     let source = fixture("Oracle449Nested.xml");
     let mut client = McpClient::start();
@@ -759,6 +814,33 @@ fn build_auto_from_local_publish_then_offline() {
     assert_eq!(value["ok"], true);
     assert_eq!(value["profile"]["platform"], "8.3.23");
     assert_eq!(epf_version_code(&out2), "{80323,0}");
+
+    // Авто-режим для 8.5.1: отдельный бандл platform-8.5.1.v8fb.
+    let out_851 = dir.join("auto-851.epf");
+    let result = client.call_tool(
+        "build",
+        json!({
+            "source": source.to_string_lossy(),
+            "target": "8.5.1",
+            "bundle_url": publish.to_string_lossy(),
+            "cache_dir": cache.to_string_lossy(),
+            "output": out_851.to_string_lossy(),
+        }),
+    );
+    let value = success_json(&result);
+    assert_eq!(value["ok"], true);
+    assert_eq!(value["profile"]["platform"], "8.5.1");
+    assert_eq!(value["profile"]["format"], "4/59");
+    assert_eq!(value["profile"]["xml_schema"], "2.21");
+    assert!(
+        value["bundle"]
+            .as_str()
+            .unwrap()
+            .contains("platform-8.5.1.v8fb"),
+        "{value}"
+    );
+    assert_eq!(epf_version_code(&out_851), "{80501,0}");
+    assert!(cache.join("platform-8.5.1.v8fb").is_file());
 
     // offline без кэша — понятная ошибка, а не паника.
     let empty_cache = dir.join("empty-cache");
@@ -1538,6 +1620,11 @@ fn output_into_cache_or_config_directory_is_tool_error() {
         publish.join("platform-8.5.4.v8fb"),
     )
     .unwrap();
+    std::fs::copy(
+        release("platform-8.5.1.v8fb"),
+        publish.join("platform-8.5.1.v8fb"),
+    )
+    .unwrap();
     let cache = dir.join("cache");
     let source = fixture("Oracle449Nested.xml");
     let mut client = McpClient::start();
@@ -1668,9 +1755,11 @@ fn concurrent_inspect_bundle_calls_are_correct_and_ping_responsive() {
     let mut client = McpClient::start();
     let range = release("platform-range-8.3.20-8.3.27.v8fb");
     let b85 = release("platform-8.5.4.v8fb");
+    let b851 = release("platform-8.5.1.v8fb");
     let cases = [
         (range.clone(), "platform-range-8.3.20-8.3.28", 5usize),
         (b85.clone(), "platform-8.5.4", 1usize),
+        (b851.clone(), "platform-8.5.1", 1usize),
         (range.clone(), "platform-range-8.3.20-8.3.28", 5usize),
         (b85.clone(), "platform-8.5.4", 1usize),
     ];

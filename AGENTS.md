@@ -87,7 +87,7 @@ cargo build --release --locked
 cd npm && node --test
 cd npm && node scripts/validate-server.js
 ```
-- Бандлы — после согласования (см. «Сначала спроси»): пересобрать `--range`/`--only-85`, обновить `bundles.json`/`docs/provenance.md`, сверить sha256/size/diff.
+- Бандлы — после согласования (см. «Сначала спроси»): пересобрать `--range`/`--only-85`/`--only-851`, обновить `bundles.json`/`docs/provenance.md`, сверить sha256/size/diff.
 - CLI/MCP: `cargo test --locked --test cli --test cli_auto --test mcp`.
 - Локальные `cd npm && node scripts/validate-server.js` и `cd npm && npm pack --dry-run` — без запроса.
 - Готово = команды зелёные + тесты/документация обновлены + CI-инварианты (LF, бандлы, версии).

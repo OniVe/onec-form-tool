@@ -12,6 +12,12 @@
       "sha256": "10acfdc6a2798154f3fec4db086179925dfcb1d44d305dd84e1f16f0e6b05846",
       "size": 496585,
       "platform_range": ">=8.5.4,<8.6"
+    },
+    {
+      "file": "platform-8.5.1.v8fb",
+      "sha256": "634803d45972b91a58f65e2064b7cdb92e430caa9e08a4b22ea19d2526236e37",
+      "size": 483974,
+      "platform_range": ">=8.5.1,<8.5.4"
     }
   ]
 }

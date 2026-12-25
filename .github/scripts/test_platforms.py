@@ -130,12 +130,14 @@ class NamesTest(unittest.TestCase):
                 "platform-range-8.3.20-8.3.27.v8fb.sha256",
                 "platform-8.5.4.v8fb",
                 "platform-8.5.4.v8fb.sha256",
+                "platform-8.5.1.v8fb",
+                "platform-8.5.1.v8fb.sha256",
             ]
         )
-        self.assertEqual(len(expected), 34)
-        self.assertEqual(len(set(expected)), 34)
+        self.assertEqual(len(expected), 36)
+        self.assertEqual(len(set(expected)), 36)
         self.assertEqual(lines, expected)
-        self.assertEqual(len(set(lines)), 34)
+        self.assertEqual(len(set(lines)), 36)
 
 
 class TempRepoBundlesTest(unittest.TestCase):
@@ -160,7 +162,7 @@ class TempRepoBundlesTest(unittest.TestCase):
     def test_copy_is_valid_and_uses_manifest(self) -> None:
         result = run_script(self.repo.script, "names", "0.1.0")
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
-        self.assertEqual(len(result.stdout.splitlines()), 34)
+        self.assertEqual(len(result.stdout.splitlines()), 36)
         self.write_manifest(valid_manifest("custom.v8fb"))
         result = run_script(self.repo.script, "names", "0.1.0")
         self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))

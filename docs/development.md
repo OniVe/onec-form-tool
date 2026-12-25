@@ -43,8 +43,9 @@
   `src/bin/oracle-schema.rs` — пробные исходники и обучение oracle-схемы;
   `src/bin/extract-platform-model.rs` — извлечение XDTO-каталога платформы;
 - `tools/` — XDTO-каталоги платформ (`platform_logform_catalog.json`,
-  `_8321.json`, `_8322.json`, `_8323.json`, `_8327.json`, `_85.json`) и
-  компактные схемы (`schema_449.json`, `std_table_commands.json`);
+  `_8321.json`, `_8322.json`, `_8323.json`, `_8327.json`, `_85.json`,
+  `_851.json`) и компактные схемы (`schema_449.json`,
+  `std_table_commands.json`);
 - `data/` — сгенерированные шаблоны, метаданные, пути, кодеки, события и
   карты;
 - `profiles/` — релизные `.v8fb`-профили (provenance в
@@ -78,17 +79,19 @@ manifest/payload и SHA-256 payload. Manifest описывает `bundle_id`,
   `(4, 50)`, `(4, 59)`.
 - При загрузке и сборке проверяются согласованность формата, кода версии
   платформы (`8.3.20` ↔ `80320`, `8.3.21` ↔ `80321`, `8.3.22` ↔ `80322`,
-  `8.3.23` ↔ `80323`, `8.3.27` ↔ `80327`, `8.5.4` ↔ `80504`), версии
-  контейнера `216/0`, `platform_version_patch`, `xml_schema`, диапазона и
-  каноничность метаданных (без пробелов и ведущих нулей). Раскладки `5/*` и
-  любые рассогласования отвергаются.
+  `8.3.23` ↔ `80323`, `8.3.27` ↔ `80327`, `8.5.1` ↔ `80501`,
+  `8.5.4` ↔ `80504`), версии контейнера `216/0`,
+  `platform_version_patch`, `xml_schema`, диапазона и каноничность метаданных
+  (без пробелов и ведущих нулей). Раскладки `5/*` и любые рассогласования
+  отвергаются.
 - `PlatformProfile::validate` проверяет шаблоны формы: наличие
   `FormHead`/`FormTail`, `FormHead[0]` = 49/50/59 и длину `FormTail` 23/24/36.
-  Заголовок формы v15 для 4/59 формируется в `build_form_header` по коду
-  раскладки и в бандле не хранится.
+  Заголовок формы v14 для 8.5.1–8.5.3 (4/59, код `80501..80503`), v15 для
+  8.5.4+ (4/59, `80504+`) и v13 для 8.3 (4/49, 4/50) формируется в
+  `build_form_header` по коду раскладки/платформы и в бандле не хранится.
 - XML-схема исходника сверяется с `profile.xml_schema`: более новая схема
   исходника — ошибка, равная или более старая допускается (`2.16` собирается
-  профилем 8.3.27/2.20, `2.13` — профилем 8.5.4/2.22).
+  профилем 8.3.27/2.20, `2.13` — профилями 8.5.1/2.21 и 8.5.4/2.22).
 - `platform_range` — сравнения `>=`, `>`, `<=`, `<`, `=` через запятую.
   Профиль обязан входить в свой диапазон и диапазон бандла; overlay-диапазон
   — подмножество диапазона профиля.
@@ -121,7 +124,7 @@ manifest/payload и SHA-256 payload. Manifest описывает `bundle_id`,
 
 ```sh
 bundle-build [--data <dir>] [--catalog <json>] [--out <file>] \
-  [--range | --range-85 | --only-85]
+  [--range | --range-85 | --only-85 | --only-851]
 ```
 
 - по умолчанию: `--data data`, `--catalog tools/platform_logform_catalog.json`,
@@ -132,8 +135,10 @@ bundle-build [--data <dir>] [--catalog <json>] [--out <file>] \
   `--catalog`; по умолчанию `--out profiles/platform-range-8.3.20-8.3.27.v8fb`;
 - `--only-85` — отдельный бандл 8.5.4 `>=8.5.4,<8.6` (профиль 8.5.4, 4/59,
   XML 2.22, 69/2939); по умолчанию `--out profiles/platform-8.5.4.v8fb`;
-- `--range-85` — combined-бандл `>=8.3.20,<8.6` (8.3-профили + 8.5.4), только
-  тестовая фикстура, в `bundles.json` не входит; по умолчанию
+- `--only-851` — отдельный бандл 8.5.1 `>=8.5.1,<8.5.4` (профиль 8.5.1, 4/59,
+  XML 2.21, 68/2859); по умолчанию `--out profiles/platform-8.5.1.v8fb`;
+- `--range-85` — combined-бандл `>=8.3.20,<8.6` (8.3-профили + 8.5.1 + 8.5.4),
+  только тестовая фикстура, в `bundles.json` не входит; по умолчанию
   `--out tests/fixtures/platform-range-8.3.20-8.5.v8fb`;
 - режимы взаимоисключающие. Компилятор проверяет покрытие каталога и пишет
   результат во временный файл в каталоге `--out`, проверяет SHA-256 и полное
@@ -160,7 +165,7 @@ bundle-build [--data <dir>] [--catalog <json>] [--out <file>] \
 
    Для 8.3.20 в каталоге 65 `objectTypes` и 94 `valueType`; каталоги
    `_8321`/`_8322` (66/95/2384), `_8323` (66/2404), `_8327` (66/2405),
-   `_85` (69/130/2939) извлекаются аналогично.
+   `_85` (69/130/2939), `_851` (68/130/2859) извлекаются аналогично.
 
 2. `gen-data` переносит базовые данные из эталонного проекта (в нём должны
    быть `src/epf/<Имя>.xml`, каталог `<Имя>/` и `build/<Имя>.epf`):
@@ -274,6 +279,37 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
 string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
 неизвестный тип каталога — ошибка fail-closed.
 
+**4/59, 8.5.1.** Каталог `platform_logform_catalog_851.json` (68
+`objectTypes`, 130 `valueTypes`, 2859 свойств; в каталоге отсутствует
+`RepresentableDocumentField`). Данные: `templates_851.json`,
+`templates_oracle_851.json`, `item_meta_851.json`, `oracle_props_851.json`;
+общие файлы взяты без копий: `props_459.json`, `events.json`,
+`std_pictures.json`, `std_pictures_459.json`, `color_maps_459.json`,
+`std_commands_459.json`, `attrs_settings_459.txt`. Генерация:
+
+```sh
+cargo run --release --bin oracle-schema -- emit-baseline <dir> 8.5.1
+#    собрать платформой <dir>/out.epf
+cargo run --release --bin oracle-schema -- learn-baseline <dir> data
+cargo run --release --bin oracle-schema -- emit-props <dir> tools/platform_logform_catalog_851.json
+#    собрать платформой <dir>/<ctx>/out.epf
+cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logform_catalog_851.json data
+```
+
+Профиль `platform-8.5.1` (4/59, XML 2.21, compat `8.5.1`, диапазон
+`>=8.5.1,<8.5.4`, контейнер `{216,0,{80501,0}}`, header v14, `props[0]=59`,
+`FormTail` 36 слотов). 8.5.1 поддерживает `ScaleVariant`, `WindowViewMode`,
+`CreateButtonsGroupPicture`, `TextSize`, `FormBag`, `CommandSet` и вложенный
+`Table` как 8.5.4, но отвергает `RepresentableDocumentField`; явные панели
+`RowActionsPanel`/`SelectedItemsActionsPanel` и `Table.RowActionsShowType=ShowAlways`
+отвергаются (74 записи `platform_rejected`, в 8.5.4 — 76). В 8.5.1
+`PictureField.PictureColor`/`TextColor` меняют оба слота `raw39` (10 и 25) в
+4-элементном формате цвета `{4,kind,{arg},kind}`; `PictureDecoration.TextColor`/
+`PictureColor` остаются `noop` (отдельной oracle-пробы нет). Golden —
+`tests/fixtures/Oracle851Features.xml` и собранный 8.5.1.1664
+`tests/fixtures/Oracle851Features.epf` (7353 байт, sha256
+`d84409f9dd11bcba83f3226f73f3cee9a31a10dd35903f673d56be9e6acb2d98`).
+
 ## Тестирование и golden-фикстуры
 
 Запуск: `cargo test`.
@@ -303,7 +339,7 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
   временных файлов и конфликты режимов.
 - Все фикстуры в `tests/fixtures/` синтетические; реальные обработки в
   репозиторий не входят. Golden `.epf`/`.erf` собраны платформами 1С
-  (8.3.20, 8.3.21, 8.3.22, 8.3.23, 8.3.27, 8.5.4); эквивалентность
+  (8.3.20, 8.3.21, 8.3.22, 8.3.23, 8.3.27, 8.5.1, 8.5.4); эквивалентность
   проверяется структурно (дерево `form0`/скобочные структуры), а не только по
   байтам. Тесты сверяют корневой `bundles.json` с релизными файлами
   `profiles/` по sha256/size; test-only бандлы лежат в `tests/fixtures/`.
@@ -320,11 +356,15 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
    cargo run --release --bin bundle-build -- --only-85 \
      --data data --catalog tools/platform_logform_catalog.json \
      --out profiles/platform-8.5.4.v8fb
+   cargo run --release --bin bundle-build -- --only-851 \
+     --data data --catalog tools/platform_logform_catalog.json \
+     --out profiles/platform-8.5.1.v8fb
    ```
 
 2. Убедиться, что `bundles.json` в корне репозитория содержит актуальные
-   `sha256` и `size` для `platform-range-8.3.20-8.3.27.v8fb` и
-   `platform-8.5.4.v8fb` (записи не пересекаются по `platform_range`).
+   `sha256` и `size` для `platform-range-8.3.20-8.3.27.v8fb`,
+   `platform-8.5.1.v8fb` и `platform-8.5.4.v8fb` (записи не пересекаются по
+   `platform_range`).
 
 3. При бампе версии обновить её согласованно: `Cargo.toml`, `npm/package.json`,
    `server.json` (верхнеуровневый `version` и `packages[0].version`) и
@@ -336,14 +376,14 @@ string, `LFEDataPath`, `Color`, `CommandsContent`, `FormItemRef` и др.);
    `server.json` с тегом до `npm publish`.
 
 4. К GitHub Release с тегом workflow прикладывает `bundles.json`,
-   `platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.4.v8fb` и их `.sha256`
-   автоматически. При `--bundle-url` по умолчанию
+   `platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.1.v8fb`,
+   `platform-8.5.4.v8fb` и их `.sha256` автоматически. При `--bundle-url` по умолчанию
    `https://github.com/OniVe/onec-form-tool/releases/latest/download`
    манифест запрашивается как `<base>/bundles.json`, бандл — как
    `<base>/<file>` (HTTP-клиент `ureq` с rustls, редиректы поддерживаются).
 
-5. Локальная проверка без релиза: скопировать `bundles.json` и оба `.v8fb` в
-   один каталог и запустить сборку с `--bundle-url ./<каталог>` или
+5. Локальная проверка без релиза: скопировать `bundles.json` и все три `.v8fb`
+   в один каталог и запустить сборку с `--bundle-url ./<каталог>` или
    `file:///...`. Combined-бандл `platform-range-8.3.20-8.5.v8fb` (`--range-85`)
    остаётся тестовой фикстурой и в релизный манифест не входит.
 
@@ -375,7 +415,7 @@ pull request и вручную (`workflow_dispatch`). Job `test` (Windows и Lin
 (`python3 .github/scripts/test_platforms.py` и
 `bash .github/scripts/test_release_state.sh` с mock `gh`), а шаг
 «Verify release bundles and manifest» собирает `bundle-build --range` и
-`--only-85` во временный каталог, сверяет байты, sha256 и размер с
+`--only-85`, `--only-851` во временный каталог, сверяет байты, sha256 и размер с
 `profiles/*.v8fb` и `bundles.json` и проверяет чистоту `git diff`.
 
 Job `msrv` (ubuntu-latest) ставит Rust 1.89.0 и проверяет заявленный в

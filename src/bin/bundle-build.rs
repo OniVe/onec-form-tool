@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 fn print_usage() {
     eprintln!(
-        "Использование: bundle-build [--data <dir>] [--catalog <json>] [--out <file>] [--range | --range-85 | --only-85]"
+        "Использование: bundle-build [--data <dir>] [--catalog <json>] [--out <file>] [--range | --range-85 | --only-85 | --only-851]"
     );
     eprintln!(
         "По умолчанию: --data data --catalog tools/platform_logform_catalog.json --out tests/fixtures/platform-8.3.20.v8fb"
@@ -21,7 +21,10 @@ fn print_usage() {
         "--only-85 собирает отдельный бандл 8.5.4: >=8.5.4,<8.6, профиль 8.5.4/4/59/XML 2.22 (69/2939); по умолчанию --out profiles/platform-8.5.4.v8fb"
     );
     eprintln!(
-        "--range-85 собирает combined-бандл >=8.3.20,<8.6 с профилем 8.5.4/4/59/XML 2.22 (только тестовая фикстура); по умолчанию --out tests/fixtures/platform-range-8.3.20-8.5.v8fb"
+        "--only-851 собирает отдельный бандл 8.5.1: >=8.5.1,<8.5.4, профиль 8.5.1/4/59/XML 2.21 (68/2859); по умолчанию --out profiles/platform-8.5.1.v8fb"
+    );
+    eprintln!(
+        "--range-85 собирает combined-бандл >=8.3.20,<8.6 с профилями 8.5.1/4/59/XML 2.21 и 8.5.4/4/59/XML 2.22 (только тестовая фикстура); по умолчанию --out tests/fixtures/platform-range-8.3.20-8.5.v8fb"
     );
 }
 
@@ -45,6 +48,7 @@ fn main() {
     let mut range_mode = false;
     let mut range_85_mode = false;
     let mut only_85_mode = false;
+    let mut only_851_mode = false;
     let mut i = 0;
     while i < args.len() {
         let value = |i: &mut usize, flag: &str| -> String {
@@ -65,6 +69,7 @@ fn main() {
             "--range" => range_mode = true,
             "--range-85" => range_85_mode = true,
             "--only-85" => only_85_mode = true,
+            "--only-851" => only_851_mode = true,
             other => {
                 eprintln!("bundle-build: неизвестный аргумент: {other}");
                 usage();
@@ -73,7 +78,9 @@ fn main() {
         i += 1;
     }
     let out = out.unwrap_or_else(|| {
-        if only_85_mode {
+        if only_851_mode {
+            PathBuf::from("profiles/platform-8.5.1.v8fb")
+        } else if only_85_mode {
             PathBuf::from("profiles/platform-8.5.4.v8fb")
         } else if range_85_mode {
             PathBuf::from("tests/fixtures/platform-range-8.3.20-8.5.v8fb")
@@ -83,12 +90,12 @@ fn main() {
             PathBuf::from("tests/fixtures/platform-8.3.20.v8fb")
         }
     });
-    let modes = [range_mode, range_85_mode, only_85_mode]
+    let modes = [range_mode, range_85_mode, only_85_mode, only_851_mode]
         .into_iter()
         .filter(|x| *x)
         .count();
     if modes > 1 {
-        eprintln!("bundle-build: --range, --range-85 и --only-85 взаимоисключающие");
+        eprintln!("bundle-build: --range, --range-85, --only-85 и --only-851 взаимоисключающие");
         std::process::exit(2);
     }
     if let Err(e) = run(
@@ -98,6 +105,7 @@ fn main() {
         range_mode,
         range_85_mode,
         only_85_mode,
+        only_851_mode,
     ) {
         eprintln!("bundle-build: {e}");
         std::process::exit(1);
@@ -111,6 +119,7 @@ fn run(
     range_mode: bool,
     range_85_mode: bool,
     only_85_mode: bool,
+    only_851_mode: bool,
 ) -> Result<(), String> {
     let (bytes, coverage_text) = if only_85_mode {
         let catalog_dir = catalog
@@ -125,6 +134,19 @@ fn run(
                 cov.object_types, cov.properties
             ),
         )
+    } else if only_851_mode {
+        let catalog_dir = catalog
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let c851 = catalog_dir.join("platform_logform_catalog_851.json");
+        let (bytes, cov) = bundle::compile_bundle_851_from_data(data_dir, &c851)?;
+        (
+            bytes,
+            format!(
+                "профиль 8.5.1: {} object_types / {} свойств",
+                cov.object_types, cov.properties
+            ),
+        )
     } else if range_85_mode {
         let catalog_dir = catalog
             .parent()
@@ -133,14 +155,15 @@ fn run(
         let c8322 = catalog_dir.join("platform_logform_catalog_8322.json");
         let c8323 = catalog_dir.join("platform_logform_catalog_8323.json");
         let c8327 = catalog_dir.join("platform_logform_catalog_8327.json");
+        let c851 = catalog_dir.join("platform_logform_catalog_851.json");
         let c85 = catalog_dir.join("platform_logform_catalog_85.json");
         let (bytes, cov) = bundle::compile_range_bundle_85_from_data(
-            data_dir, catalog, &c8321, &c8322, &c8323, &c8327, &c85,
+            data_dir, catalog, &c8321, &c8322, &c8323, &c8327, &c851, &c85,
         )?;
         (
             bytes,
             format!(
-                "диапазон 8.5: профилей {}, overlays {}; 8.3.20: {} / {}; 8.3.21: {} / {}; 8.3.22: {} / {}; 8.3.23: {} / {}; 8.3.27: {} / {}; 8.5.4: {} / {}",
+                "диапазон 8.5: профилей {}, overlays {}; 8.3.20: {} / {}; 8.3.21: {} / {}; 8.3.22: {} / {}; 8.3.23: {} / {}; 8.3.27: {} / {}; 8.5.1: {} / {}; 8.5.4: {} / {}",
                 cov.profiles,
                 cov.overlays,
                 cov.coverage_8320.object_types,
@@ -153,6 +176,8 @@ fn run(
                 cov.coverage_8323.properties,
                 cov.coverage_8327.object_types,
                 cov.coverage_8327.properties,
+                cov.coverage_851.object_types,
+                cov.coverage_851.properties,
                 cov.coverage_854.object_types,
                 cov.coverage_854.properties
             ),
@@ -256,11 +281,31 @@ fn run(
                     ));
                 }
             }
+        } else if only_851_mode {
+            for platform in ["8.5.1", "8.5.2", "8.5.3"] {
+                let profile = loaded.resolve(&ProfileSelector::new().platform(platform))?;
+                if profile.id != "platform-8.5.1" {
+                    return Err(
+                        "bundle-build: бандл --only-851 разрешился не в platform-8.5.1".into(),
+                    );
+                }
+            }
+            for platform in ["8.3.20", "8.3.27", "8.5", "8.5.4", "8.6"] {
+                if loaded
+                    .resolve(&ProfileSelector::new().platform(platform))
+                    .is_ok()
+                {
+                    return Err(format!(
+                        "bundle-build: бандл --only-851 не должен содержать профиль {platform}"
+                    ));
+                }
+            }
         } else if range_85_mode || range_mode {
             for platform in ["8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27"] {
                 loaded.resolve(&ProfileSelector::new().platform(platform))?;
             }
             if range_85_mode {
+                loaded.resolve(&ProfileSelector::new().platform("8.5.1"))?;
                 loaded.resolve(&ProfileSelector::new().platform("8.5.4.2072"))?;
             }
         } else {
@@ -287,8 +332,9 @@ fn run(
     }
 
     println!("bundle-build: {coverage_text}");
-    if only_85_mode {
-        let profile = loaded.resolve(&ProfileSelector::new().platform("8.5.4"))?;
+    if only_85_mode || only_851_mode {
+        let platform = if only_851_mode { "8.5.1" } else { "8.5.4" };
+        let profile = loaded.resolve(&ProfileSelector::new().platform(platform))?;
         println!(
             "bundle-build: профиль {} (platform {}, format {}, XML {}, версия {}, overlays {:?})",
             profile.id,
@@ -300,7 +346,9 @@ fn run(
         );
     } else if range_85_mode || range_mode {
         let platforms: &[&str] = if range_85_mode {
-            &["8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27", "8.5.4"]
+            &[
+                "8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27", "8.5.1", "8.5.4",
+            ]
         } else {
             &["8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27"]
         };

@@ -33,7 +33,8 @@
 `--bundle-url` по умолчанию указывает на
 `https://github.com/OniVe/onec-form-tool/releases/latest/download`, поэтому в
 релиз также входят данные: `bundles.json` и профили
-`platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.4.v8fb` (с `.sha256`).
+`platform-range-8.3.20-8.3.27.v8fb`, `platform-8.5.1.v8fb`,
+`platform-8.5.4.v8fb` (с `.sha256`).
 
 - Контрольные суммы: `certutil -hashfile <файл> SHA256` (Windows),
   `sha256sum -c <файл>.sha256` (Linux) или `shasum -a 256 -c <файл>.sha256` (macOS)

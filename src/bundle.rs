@@ -179,9 +179,9 @@ impl FormLayoutCodec {
                         layout.platform_version
                     )
                 })?;
-                if platform_code < 80504 {
+                if platform_code < 80501 {
                     return Err(format!(
-                        "V8FB: раскладка формы 4/59 требует платформу >= 8.5.4 (получено '{}')",
+                        "V8FB: раскладка формы 4/59 требует платформу >= 8.5.1 (получено '{}')",
                         layout.platform_version
                     ));
                 }
@@ -3111,6 +3111,20 @@ const FILES_459_854: ProfileDataFiles = ProfileDataFiles {
     attrs_settings: "attrs_settings_459.txt",
 };
 
+const FILES_851: ProfileDataFiles = ProfileDataFiles {
+    templates: "templates_851.json",
+    templates_oracle: "templates_oracle_851.json",
+    item_meta: "item_meta_851.json",
+    props: "props_459.json",
+    events: "events.json",
+    std_pictures: "std_pictures.json",
+    std_pictures_extra: "std_pictures_459.json",
+    color_maps: "color_maps_459.json",
+    std_commands: "std_commands_459.json",
+    oracle_props: "oracle_props_851.json",
+    attrs_settings: "attrs_settings_459.txt",
+};
+
 /// Разбор всех исходных `data/*` в один профиль `8.3.20 / 4/49 / XML 2.13`.
 pub fn compile_profile_from_data_dir(data_dir: &Path) -> Result<PlatformProfile, String> {
     let meta = ProfileMeta {
@@ -3230,6 +3244,25 @@ pub fn compile_profile_459_from_data_dir(data_dir: &Path) -> Result<PlatformProf
         form_layout: 59,
     };
     compile_profile_named(data_dir, &FILES_459_854, &meta)
+}
+
+/// Разбор данных профиля 8.5.1 / 4/59 / XML 2.21.
+pub fn compile_profile_851_from_data_dir(data_dir: &Path) -> Result<PlatformProfile, String> {
+    let meta = ProfileMeta {
+        id: "platform-8.5.1",
+        platform: "8.5.1",
+        platform_range: ">=8.5.1,<8.5.4",
+        format: "4/59",
+        xml_schema: "2.21",
+        compat: vec!["8.5.1"],
+        binary_version_major: 216,
+        binary_version_minor: 0,
+        platform_version: "80501",
+        platform_version_patch: "0",
+        form_format: 4,
+        form_layout: 59,
+    };
+    compile_profile_named(data_dir, &FILES_851, &meta)
 }
 
 fn compile_profile_named(
@@ -4038,10 +4071,13 @@ pub struct RangeCoverage85 {
     pub coverage_8322: CatalogCoverage,
     pub coverage_8323: CatalogCoverage,
     pub coverage_8327: CatalogCoverage,
+    pub coverage_851: CatalogCoverage,
     pub coverage_854: CatalogCoverage,
 }
 
-/// Диапазонный бандл `>=8.3.20,<8.6` с профилем 8.5.4/4/59/XML 2.22.
+/// Диапазонный бандл `>=8.3.20,<8.6` с профилями 8.5.1/4/59/XML 2.21 и
+/// 8.5.4/4/59/XML 2.22.
+#[allow(clippy::too_many_arguments)]
 pub fn compile_range_bundle_85_from_data(
     data_dir: &Path,
     catalog_449: &Path,
@@ -4049,6 +4085,7 @@ pub fn compile_range_bundle_85_from_data(
     catalog_8322: &Path,
     catalog_8323: &Path,
     catalog_8327: &Path,
+    catalog_851: &Path,
     catalog_85: &Path,
 ) -> Result<(Vec<u8>, RangeCoverage85), String> {
     let p20 = compile_profile_from_data_dir(data_dir)?;
@@ -4070,6 +4107,9 @@ pub fn compile_range_bundle_85_from_data(
     p27.validate()?;
     validate_overlay_monotonic(&p23, &p27)
         .map_err(|e| format!("V8FB: диапазонный бандл (8.3.27 overlay): {e}"))?;
+    let p851 = compile_profile_851_from_data_dir(data_dir)?;
+    let c851 = validate_catalog_coverage(&p851, catalog_851)?;
+    p851.validate()?;
     let p85 = compile_profile_459_from_data_dir(data_dir)?;
     let c85 = validate_catalog_coverage(&p85, catalog_85)?;
     p85.validate()?;
@@ -4078,6 +4118,7 @@ pub fn compile_range_bundle_85_from_data(
         || !p22.overlays.is_empty()
         || !p23.overlays.is_empty()
         || !p27.overlays.is_empty()
+        || !p851.overlays.is_empty()
         || !p85.overlays.is_empty()
     {
         return Err(
@@ -4099,6 +4140,7 @@ pub fn compile_range_bundle_85_from_data(
     let m20 = mp(&p20, vec![]);
     let m21 = mp(&p21, vec![oid22.to_string()]);
     let m23 = mp(&p23, vec![oid27.to_string()]);
+    let m851 = mp(&p851, vec![]);
     let m85 = mp(&p85, vec![]);
     let ov22 = ManifestOverlay {
         id: oid22.to_string(),
@@ -4119,7 +4161,7 @@ pub fn compile_range_bundle_85_from_data(
         compat: p27.compat.clone(),
     };
     let bundle_range = PlatformRange::parse(">=8.3.20,<8.6").map_err(|e| format!("V8FB: {e}"))?;
-    for m in [&m20, &m21, &m23, &m85] {
+    for m in [&m20, &m21, &m23, &m851, &m85] {
         validate_manifest_profile_meta(m, &bundle_range)?;
     }
     let r21 = validate_manifest_profile_meta(&m21, &bundle_range)?;
@@ -4179,20 +4221,42 @@ pub fn compile_range_bundle_85_from_data(
     append(
         &mut payload,
         &mut sections,
+        &p851.id,
+        encode_profile_sections(&p851)?,
+    )?;
+    append(
+        &mut payload,
+        &mut sections,
         &p85.id,
         encode_profile_sections(&p85)?,
     )?;
     let manifest = Manifest {
         bundle_id: "platform-range-8.3.20-8.5".to_string(),
         platform_range: ">=8.3.20,<8.6".to_string(),
-        profiles: vec![m20, m21, m23, m85],
+        profiles: vec![m20, m21, m23, m851, m85],
         overlays: vec![ov22, ov27],
         sections,
     };
     let bytes = assemble_bundle(&manifest, &payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 4 || decoded.overlay_count() != 2 {
-        return Err("V8FB: после диапазонной сборки 8.5 ожидалось 4 профиля и 2 overlay".into());
+    if decoded.profiles().len() != 5 || decoded.overlay_count() != 2 {
+        return Err("V8FB: после диапазонной сборки 8.5 ожидалось 5 профилей и 2 overlay".into());
+    }
+    for sel in [
+        ProfileSelector::new().platform("8.5.1"),
+        ProfileSelector::new().platform("8.5.1.1664"),
+        ProfileSelector::new().platform("8.5.2"),
+        ProfileSelector::new().platform("8.5.3"),
+        ProfileSelector::new()
+            .platform("8.5.1")
+            .format("4/59")
+            .xml_schema("2.21")
+            .compat("8.5.1"),
+    ] {
+        let p = decoded.resolve(&sel)?;
+        if p.id != "platform-8.5.1" || p.layout.platform_version != "80501" {
+            return Err("V8FB: диапазонный бандл 8.5: профиль 8.5.1 разрешился неверно".into());
+        }
     }
     for sel in [
         ProfileSelector::new().platform("8.5.4"),
@@ -4210,9 +4274,11 @@ pub fn compile_range_bundle_85_from_data(
     }
     for sel in [
         ProfileSelector::new().platform("8.5"),
-        ProfileSelector::new().platform("8.5.1"),
+        ProfileSelector::new().platform("8.5.0"),
         ProfileSelector::new().platform("8.5.4").compat("8.5"),
         ProfileSelector::new().platform("8.6"),
+        ProfileSelector::new().platform("8.3.28"),
+        ProfileSelector::new().platform("8.4"),
     ] {
         if decoded.resolve(&sel).is_ok() {
             return Err(format!(
@@ -4226,16 +4292,94 @@ pub fn compile_range_bundle_85_from_data(
     Ok((
         bytes,
         RangeCoverage85 {
-            profiles: 4,
+            profiles: 5,
             overlays: 2,
             coverage_8320: c20,
             coverage_8321: c21,
             coverage_8322: c22,
             coverage_8323: c23,
             coverage_8327: c27,
+            coverage_851: c851,
             coverage_854: c85,
         },
     ))
+}
+
+/// Компиляция отдельного бандла только с профилем 8.5.1 (`platform-8.5.1`,
+/// `platform_range >=8.5.1,<8.5.4`, формат 4/59, XML 2.21, покрытие 68/2859).
+pub fn compile_bundle_851_from_data(
+    data_dir: &Path,
+    catalog_851: &Path,
+) -> Result<(Vec<u8>, CatalogCoverage), String> {
+    let profile = compile_profile_851_from_data_dir(data_dir)?;
+    let coverage = validate_catalog_coverage(&profile, catalog_851)?;
+    profile.validate()?;
+    if !profile.overlays.is_empty() {
+        return Err("V8FB: исходный профиль 8.5.1 не должен иметь overlays".into());
+    }
+    let bundle_id = profile.id.clone();
+    let platform_range = profile.platform_range.clone();
+    let bundle_range = PlatformRange::parse(&platform_range)
+        .map_err(|e| format!("V8FB: platform_range бандла: {e}"))?;
+    let variants = vec![vec![(Vec::new(), profile.clone())]];
+    let profiles = vec![profile];
+    let (manifest_profiles, manifest_overlays, manifest_sections, raw_payload) =
+        encode_profiles_layout(&profiles, &bundle_range)?;
+    let payload_sha256 = hash32(&raw_payload);
+    let bundle = CompiledBundle {
+        bundle_id,
+        platform_range,
+        profiles,
+        variants,
+        payload_sha256,
+        overlay_count: manifest_overlays.len(),
+        section_count: manifest_sections.len(),
+        manifest_profiles,
+        manifest_overlays,
+        manifest_sections,
+        raw_payload,
+    };
+    let bytes = bundle.to_bytes()?;
+    let decoded = CompiledBundle::from_bytes(&bytes)?;
+    if decoded.profiles().len() != 1 || decoded.overlay_count() != 0 {
+        return Err("V8FB: после сборки бандла 8.5.1 ожидался 1 профиль без overlays".into());
+    }
+    if decoded.platform_range() != ">=8.5.1,<8.5.4" {
+        return Err("V8FB: у бандла 8.5.1 неожиданный platform_range".into());
+    }
+    for sel in [
+        ProfileSelector::new().platform("8.5.1"),
+        ProfileSelector::new().platform("8.5.1.1664"),
+        ProfileSelector::new().platform("8.5.2"),
+        ProfileSelector::new().platform("8.5.3"),
+        ProfileSelector::new()
+            .platform("8.5.1")
+            .format("4/59")
+            .xml_schema("2.21")
+            .compat("8.5.1"),
+    ] {
+        let p = decoded.resolve(&sel)?;
+        if p.id != "platform-8.5.1" || p.layout.platform_version != "80501" {
+            return Err("V8FB: бандл 8.5.1: профиль разрешился неверно".into());
+        }
+    }
+    for sel in [
+        ProfileSelector::new().platform("8.3.27"),
+        ProfileSelector::new().platform("8.5"),
+        ProfileSelector::new().platform("8.5.0"),
+        ProfileSelector::new().platform("8.5.4"),
+        ProfileSelector::new().platform("8.6"),
+    ] {
+        if decoded.resolve(&sel).is_ok() {
+            return Err(format!(
+                "V8FB: бандл 8.5.1: селектор {sel:?} должен отвергаться"
+            ));
+        }
+    }
+    if decoded.to_bytes()? != bytes {
+        return Err("V8FB: round-trip бандла 8.5.1 не совпадает побайтно".into());
+    }
+    Ok((bytes, coverage))
 }
 
 /// Компиляция отдельного бандла только с профилем 8.5.4 (`platform-8.5.4`,
