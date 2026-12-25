@@ -189,10 +189,15 @@ fn write_with_bom(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn emit_baseline(dir: &Path, v85: bool) -> Result<(), String> {
+fn emit_baseline(dir: &Path, ver_arg: &str) -> Result<(), String> {
+    let is_851 = ver_arg == "8.5.1";
+    let is_85 = matches!(ver_arg, "8.5" | "8.5.4" | "8.5.1");
+    if !is_85 && ver_arg != "8.3" {
+        return Err(format!("emit-baseline: неизвестная версия '{ver_arg}'"));
+    }
     let all_types: Vec<&str> = PROBE_TYPES
         .iter()
-        .chain(if v85 { PROBE_TYPES_85 } else { &[] }.iter())
+        .chain(if is_85 { PROBE_TYPES_85 } else { &[] }.iter())
         .chain(STANDARD_TYPES.iter())
         .copied()
         .collect();
@@ -200,9 +205,16 @@ fn emit_baseline(dir: &Path, v85: bool) -> Result<(), String> {
         .iter()
         .filter(|tag| **tag != "ExtendedTooltip")
         .enumerate()
+        .filter(|(_, tag)| !(is_851 && **tag == "RepresentableDocumentField"))
         .map(|(i, tag)| format!(r#"<{tag} name="{tag}1" id="{}"/>"#, 100 + i))
         .collect();
-    let ver = if v85 { "2.22" } else { "2.13" };
+    let ver = if is_851 {
+        "2.21"
+    } else if is_85 {
+        "2.22"
+    } else {
+        "2.13"
+    };
     write_with_bom(
         &dir.join("ProbeAll.xml"),
         &ROOT_XML.replace("version=\"2.13\"", &format!("version=\"{ver}\"")),
@@ -380,6 +392,36 @@ fn classification(tag: &str) -> (&'static str, Option<usize>, Vec<(usize, &'stat
     }
 }
 
+fn version_code(node: &Node) -> Option<u32> {
+    match node {
+        Node::List(items) => {
+            if items.len() >= 3
+                && node_atom(&items[0]) == Some("216")
+                && node_atom(&items[1]) == Some("0")
+                && let Some(inner) = items[2].as_list()
+                && let Some(code) = inner
+                    .first()
+                    .and_then(node_atom)
+                    .and_then(|s| s.parse::<u32>().ok())
+            {
+                return Some(code);
+            }
+            items.iter().find_map(version_code)
+        }
+        _ => None,
+    }
+}
+
+/// Код платформы из записи `version` собранного EPF:
+/// `{ {216,0,{80501,0}} }` — 8.5.1, `80504` — 8.5.4, `803xx` — 8.3.x.
+fn epf_platform_code(epf: &[container::Entry]) -> Option<u32> {
+    let entry = epf.iter().find(|e| e.name == "version")?;
+    let text = std::str::from_utf8(&entry.data).ok()?;
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let node = brace::parse(text).ok()?;
+    version_code(&node)
+}
+
 fn learn_baseline(dir: &Path, data_dir: &Path) -> Result<(), String> {
     let form = xml::parse(&read_text(&dir.join("ProbeAll/Forms/Форма/Ext/Form.xml"))?)?;
     let epf = container::read_epf(&dir.join("out.epf"))?;
@@ -402,6 +444,13 @@ fn learn_baseline(dir: &Path, data_dir: &Path) -> Result<(), String> {
     let layout = probe.layout;
     let is_450 = layout == "50";
     let is_459 = layout == "59";
+    let platform_code = epf_platform_code(&epf);
+    let is_851 = platform_code == Some(80501);
+    if is_851 && !is_459 {
+        return Err(format!(
+            "8.5.1 (80501): неожиданная раскладка формы '{layout}' (ожидалась 59)"
+        ));
+    }
     let is_new_49 = probe.is_new_49;
     let is_new_layout = is_459 || is_450 || is_new_49;
 
@@ -416,7 +465,10 @@ fn learn_baseline(dir: &Path, data_dir: &Path) -> Result<(), String> {
         .iter()
     {
         let tag = c.local.as_str();
-        let is_oracle = PROBE_TYPES.contains(&tag) || (is_459 && PROBE_TYPES_85.contains(&tag));
+        let is_oracle = PROBE_TYPES.contains(&tag)
+            || (is_459
+                && PROBE_TYPES_85.contains(&tag)
+                && !(is_851 && tag == "RepresentableDocumentField"));
         let is_standard = STANDARD_TYPES.contains(&tag);
         if !is_oracle && !is_standard {
             continue;
@@ -433,7 +485,7 @@ fn learn_baseline(dir: &Path, data_dir: &Path) -> Result<(), String> {
             && matches!(tag, "RowActionsPanel" | "SelectedItemsActionsPanel")
             && !bodies.contains_key(id)
         {
-            // 8.5.4 XML-загрузчик не материализует панели как самостоятельные
+            // 8.5.1/8.5.4 XML-загрузчик не материализует панели как самостоятельные
             // элементы, но платформа строит их шаблоны внутри полей/таблиц:
             // SelectedItemsActionsPanel — InputField[63], RowActionsPanel — Table[113].
             let src_tag = if tag == "SelectedItemsActionsPanel" {
@@ -556,15 +608,21 @@ fn learn_baseline(dir: &Path, data_dir: &Path) -> Result<(), String> {
         standard_templates.insert("FormTail".to_string(), json!(s));
     }
 
-    let (oracle_name, meta_name) = if is_459 {
+    let (oracle_name, meta_name) = if is_851 {
+        ("templates_oracle_851.json", "item_meta_851.json")
+    } else if is_459 {
         ("templates_oracle_459.json", "item_meta_459.json")
     } else if is_450 {
         ("templates_oracle_450.json", "item_meta_450.json")
     } else {
         ("templates_oracle_449.json", "item_meta_449.json")
     };
-    if is_459 {
-        let templates_path = data_dir.join("templates_459.json");
+    if is_851 || is_459 {
+        let templates_path = data_dir.join(if is_851 {
+            "templates_851.json"
+        } else {
+            "templates_459.json"
+        });
         let mut text = serde_json::to_string_pretty(&Value::Object(standard_templates))
             .map_err(|e| e.to_string())?;
         text.push('\n');
@@ -2291,31 +2349,41 @@ fn learn_props(dir: &Path, catalog_path: &Path, data_dir: &Path) -> Result<(), S
     complete_catalog_props(&mut contexts, obj_types);
     std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     let mut out_name = "oracle_props_449.json";
-    if let Ok(epf) = container::read_epf(&dir.join("FormProps/out.epf"))
-        && let Some(entry) = epf
-            .iter()
-            .find(|e| e.name.ends_with(".0") && e.data.starts_with(&[0xef, 0xbb, 0xbf, b'{', b'4']))
-        && let Ok(form0) =
-            brace::parse(std::str::from_utf8(&entry.data).map_err(|e| e.to_string())?)
-    {
-        if form0
+    let candidates = std::iter::once(dir.join("FormProps/out.epf"))
+        .chain(PROBE_CTX_TYPES.iter().map(|c| dir.join(c).join("out.epf")));
+    for candidate in candidates {
+        let Ok(epf) = container::read_epf(&candidate) else {
+            continue;
+        };
+        match epf_platform_code(&epf) {
+            Some(80501) => {
+                out_name = "oracle_props_851.json";
+                break;
+            }
+            Some(80504) => {
+                out_name = "oracle_props_459.json";
+                break;
+            }
+            _ => {}
+        }
+        let Some(entry) = epf.iter().find(|e| {
+            e.name.ends_with(".0") && e.data.starts_with(&[0xef, 0xbb, 0xbf, b'{', b'4'])
+        }) else {
+            continue;
+        };
+        let form0 = brace::parse(std::str::from_utf8(&entry.data).map_err(|e| e.to_string())?)?;
+        let layout = form0
             .as_list()
             .and_then(|l| l.get(1))
             .and_then(Node::as_list)
             .and_then(|p| p.first())
-            .and_then(node_atom)
-            == Some("50")
-        {
+            .and_then(node_atom);
+        if layout == Some("50") {
             out_name = "oracle_props_450.json";
-        } else if form0
-            .as_list()
-            .and_then(|l| l.get(1))
-            .and_then(Node::as_list)
-            .and_then(|p| p.first())
-            .and_then(node_atom)
-            == Some("59")
-        {
+            break;
+        } else if layout == Some("59") {
             out_name = "oracle_props_459.json";
+            break;
         }
     }
     let path = data_dir.join(out_name);
@@ -2357,7 +2425,7 @@ fn auxiliary_codec(ctx: &str) -> &'static str {
 /// сериализуются отдельными oracle-пробами: унаследованные структурные
 /// элементы, XML-атрибуты, ручные/платформенные исключения.
 fn complete_catalog_props(contexts: &mut Map<String, Value>, obj_types: &Map<String, Value>) {
-    // 8.5.4: три свойства формы и панели действий имеют подтверждённые
+    // 8.5.x: три свойства формы и панели действий имеют подтверждённые
     // платформой кодеки (form_effects/form_utf16_pair/form_picture и
     // platform_rejected для явных панелей).
     let is_854 = obj_types
@@ -2365,6 +2433,8 @@ fn complete_catalog_props(contexts: &mut Map<String, Value>, obj_types: &Map<Str
         .and_then(|o| o.get("properties"))
         .and_then(Value::as_object)
         .is_some_and(|p| p.contains_key("ScaleVariant"));
+    let is_851 = is_854 && !obj_types.contains_key("RepresentableDocumentField");
+    let platform = if is_851 { "8.5.1" } else { "8.5.4" };
     let structural = [
         "AutoCommandBar",
         "ChildItems",
@@ -2399,21 +2469,21 @@ fn complete_catalog_props(contexts: &mut Map<String, Value>, obj_types: &Map<Str
                             "Compact": [["t:35", "2"]],
                             "NormalIfPossible": [["t:35", "3"]]
                         },
-                        "note": "платформа 8.5.4: ScaleVariant -> props[61] (FormTail[35]); Auto=0, Normal=1, Compact=2, NormalIfPossible=3; прочие значения отвергаются"
+                        "note": format!("платформа {platform}: ScaleVariant -> props[61] (FormTail[35]); Auto=0, Normal=1, Compact=2, NormalIfPossible=3; прочие значения отвергаются")
                     })),
                     "WindowViewMode" => Some(json!({
                         "catalog_type": typ,
                         "codec": "form_utf16_pair",
                         "kind": "elem",
                         "form_paths": ["t:29"],
-                        "note": "платформа 8.5.4: WindowViewMode -> props[55] (FormTail[29]) = первые два UTF-16 code unit строки, little-endian u32 (пусто -> 0); дамп платформы выдаёт xsi:nil; InMainWindow/InDialogWindow недетерминированы (fail-closed)"
+                        "note": format!("платформа {platform}: WindowViewMode -> props[55] (FormTail[29]) = первые два UTF-16 code unit строки, little-endian u32 (пусто -> 0); дамп платформы выдаёт xsi:nil; InMainWindow/InDialogWindow недетерминированы (fail-closed)")
                     })),
                     "CreateButtonsGroupPicture" => Some(json!({
                         "catalog_type": typ,
                         "codec": "form_picture",
                         "kind": "elem",
                         "form_paths": ["t:25"],
-                        "note": "платформа 8.5.4: CreateButtonsGroupPicture -> props[51] (FormTail[25]), формат Picture (StdPicture ref); пустой элемент без эффекта"
+                        "note": format!("платформа {platform}: CreateButtonsGroupPicture -> props[51] (FormTail[25]), формат Picture (StdPicture ref); пустой элемент без эффекта")
                     })),
                     _ => None,
                 };
@@ -2475,7 +2545,7 @@ fn complete_catalog_props(contexts: &mut Map<String, Value>, obj_types: &Map<Str
                     e.insert("kind".into(), json!("elem"));
                     e.insert(
                         "note".into(),
-                        json!("XML-загрузчик 8.5.4 молча отбрасывает явные RowActionsPanel/SelectedItemsActionsPanel (standalone и вложенные); fail-closed"),
+                        json!(format!("XML-загрузчик {platform} молча отбрасывает явные RowActionsPanel/SelectedItemsActionsPanel (standalone и вложенные); fail-closed")),
                     );
                     out.insert(pn.clone(), Value::Object(e));
                     continue;
@@ -2719,7 +2789,9 @@ fn learn_color_map(dir: &Path, data_dir: &Path) -> Result<(), String> {
         .iter()
         .position(|n| node_str(n) == Some("Base"))
         .unwrap_or(6);
-    let ignore = [1usize, name_idx, 42, 52];
+    // 63 — вложенная панель действий выделенных строк (4/59); её имя
+    // выводится из имени элемента и не относится к пробуемому свойству.
+    let ignore = [1usize, name_idx, 42, 52, 63];
     for v in variants {
         let Some(id) = v.get("id").and_then(Value::as_str) else {
             continue;
@@ -2770,7 +2842,7 @@ fn learn_color_map(dir: &Path, data_dir: &Path) -> Result<(), String> {
         .iter()
         .position(|n| node_str(n) == Some("Base"))
         .unwrap_or(6);
-    let f_ignore = [1usize, f_name_idx, 42, 52];
+    let f_ignore = [1usize, f_name_idx, 42, 52, 63];
     for v in f_variants {
         let Some(id) = v.get("id").and_then(Value::as_str) else {
             continue;
@@ -2856,7 +2928,7 @@ fn learn_picture_map(dir: &Path, data_dir: &Path) -> Result<(), String> {
         .iter()
         .position(|n| node_str(n) == Some("Base"))
         .unwrap_or(6);
-    let ignore = [1usize, name_idx, 42, 52];
+    let ignore = [1usize, name_idx, 42, 52, 63];
     let mut map = Map::new();
     for v in variants {
         let Some(id) = v.get("id").and_then(Value::as_str) else {
@@ -3163,9 +3235,12 @@ fn learn_command_map(dir: &Path, data_dir: &Path) -> Result<(), String> {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let res = match args.as_slice() {
-        [cmd, dir] if cmd == "emit-baseline" => emit_baseline(Path::new(dir), false),
-        [cmd, dir, ver] if cmd == "emit-baseline" && (ver == "8.5" || ver == "8.5.4") => {
-            emit_baseline(Path::new(dir), true)
+        [cmd, dir] if cmd == "emit-baseline" => emit_baseline(Path::new(dir), "8.3"),
+        [cmd, dir, ver]
+            if cmd == "emit-baseline"
+                && matches!(ver.as_str(), "8.3" | "8.5" | "8.5.4" | "8.5.1") =>
+        {
+            emit_baseline(Path::new(dir), ver)
         }
         [cmd, dir, data] if cmd == "learn-baseline" => {
             learn_baseline(Path::new(dir), Path::new(data))
@@ -3275,6 +3350,63 @@ mod tests {
         assert!(err.contains("неизвестная раскладка"), "{err}");
     }
 
+    #[test]
+    fn epf_platform_code_reads_version_entry() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let code = |name: &str| {
+            let epf = container::read_epf(&root.join(name)).unwrap();
+            epf_platform_code(&epf)
+        };
+        assert_eq!(code("tests/fixtures/Oracle459Features.epf"), Some(80504));
+        assert_eq!(code("tests/fixtures/Oracle450Features.epf"), Some(80323));
+        assert_eq!(code("tests/fixtures/Oracle449BaseForm.epf"), Some(80320));
+        let mk = |code: u32| {
+            let text = format!("\u{feff}{{\r\n{{216,0,\r\n{{{code},0}}\r\n}}\r\n}}");
+            vec![container::Entry {
+                name: "version".into(),
+                data: text.into_bytes(),
+            }]
+        };
+        assert_eq!(epf_platform_code(&mk(80501)), Some(80501));
+        assert_eq!(epf_platform_code(&mk(80504)), Some(80504));
+        assert_eq!(
+            epf_platform_code(&[container::Entry {
+                name: "version".into(),
+                data: b"garbage".to_vec(),
+            }]),
+            None
+        );
+        assert_eq!(epf_platform_code(&[]), None);
+    }
+
+    #[test]
+    fn emit_baseline_851_xml_221_without_representable_document_field() {
+        let dir = temp_dir("emit851");
+        emit_baseline(&dir, "8.5.1").unwrap();
+        for rel in [
+            "ProbeAll.xml",
+            "ProbeAll/Forms/Форма.xml",
+            "ProbeAll/Forms/Форма/Ext/Form.xml",
+        ] {
+            let text = read_text(&dir.join(rel)).unwrap();
+            assert!(text.contains("version=\"2.21\""), "{rel}");
+            assert!(!text.contains("version=\"2.22\""), "{rel}");
+            assert!(!text.contains("version=\"2.13\""), "{rel}");
+        }
+        let form = read_text(&dir.join("ProbeAll/Forms/Форма/Ext/Form.xml")).unwrap();
+        assert!(!form.contains("RepresentableDocumentField"));
+        assert!(form.contains("<RowActionsPanel "));
+        assert!(form.contains("<SelectedItemsActionsPanel "));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir85 = temp_dir("emit854");
+        emit_baseline(&dir85, "8.5").unwrap();
+        let form85 = read_text(&dir85.join("ProbeAll/Forms/Форма/Ext/Form.xml")).unwrap();
+        assert!(form85.contains("version=\"2.22\""));
+        assert!(form85.contains("RepresentableDocumentField"));
+        let _ = std::fs::remove_dir_all(&dir85);
+    }
+
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "onec-form-tool-oracle-{tag}-{}-{}",
@@ -3367,6 +3499,95 @@ mod tests {
     }
 
     #[test]
+    fn learn_baseline_851_detected_by_version_entry() {
+        let dir = temp_dir("learn851");
+        let form_xml = dir.join("ProbeAll/Forms/Форма/Ext/Form.xml");
+        std::fs::create_dir_all(form_xml.parent().unwrap()).unwrap();
+        std::fs::write(
+            &form_xml,
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.21">
+<ChildItems>
+<InputField name="F" id="100"/>
+</ChildItems>
+</Form>"#,
+        )
+        .unwrap();
+        let mut props = vec![Node::atom("59")];
+        props.resize(58, Node::atom("0"));
+        let mut body = item_body("48", "100", 53);
+        body[6] = Node::string("F");
+        let form0 = Node::List(vec![
+            Node::atom("4"),
+            Node::List(props),
+            Node::List(vec![Node::List(body)]),
+        ]);
+        let mut form0_text = String::new();
+        compact(&form0, &mut form0_text);
+        let mut form0_bytes = vec![0xef, 0xbb, 0xbf];
+        form0_bytes.extend_from_slice(form0_text.as_bytes());
+        let mut entries = vec![
+            container::Entry {
+                name: "version".into(),
+                data: "\u{feff}{\r\n{216,0,\r\n{80501,0}\r\n}\r\n}"
+                    .as_bytes()
+                    .to_vec(),
+            },
+            container::Entry {
+                name: "11111111-1111-4111-8111-111111111111.0".into(),
+                data: form0_bytes,
+            },
+        ];
+        let epf = container::write_epf(&mut entries).unwrap();
+        std::fs::write(dir.join("out.epf"), epf).unwrap();
+        let out = dir.join("data_out");
+        std::fs::create_dir_all(&out).unwrap();
+        learn_baseline(&dir, &out).expect("learn-baseline 8.5.1 должен пройти");
+        assert!(out.join("templates_851.json").exists());
+        assert!(out.join("templates_oracle_851.json").exists());
+        assert!(out.join("item_meta_851.json").exists());
+        assert!(!out.join("templates_459.json").exists());
+        assert!(!out.join("templates_oracle_459.json").exists());
+        let standard: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("templates_851.json")).unwrap())
+                .unwrap();
+        assert!(standard["FormHead"].is_string());
+        assert!(standard["FormTail"].is_string());
+        assert!(standard["InputField"].is_string());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn learn_props_851_detected_by_version_entry() {
+        for (code, expected) in [
+            (80501u32, "oracle_props_851.json"),
+            (80504, "oracle_props_459.json"),
+        ] {
+            let dir = temp_dir(&format!("learnprops{code}"));
+            let fp = dir.join("FormProps");
+            std::fs::create_dir_all(&fp).unwrap();
+            std::fs::write(fp.join("manifest.json"), r#"{"forms":[]}"#).unwrap();
+            let mut entries = vec![container::Entry {
+                name: "version".into(),
+                data: format!("\u{feff}{{\r\n{{216,0,\r\n{{{code},0}}\r\n}}\r\n}}").into_bytes(),
+            }];
+            let epf = container::write_epf(&mut entries).unwrap();
+            std::fs::write(fp.join("out.epf"), epf).unwrap();
+            let catalog = dir.join("catalog.json");
+            std::fs::write(
+                &catalog,
+                r#"{"value_types":{},"object_types":{"Form":{"properties":{}}}}"#,
+            )
+            .unwrap();
+            let out = dir.join("data");
+            std::fs::create_dir_all(&out).unwrap();
+            learn_props(&dir, &catalog, &out).unwrap();
+            assert!(out.join(expected).exists(), "ожидался {expected}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
     fn complete_catalog_props_reproduces_854_special_entries() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let catalog: Value = serde_json::from_str(
@@ -3427,5 +3648,68 @@ mod tests {
             }
         }
         assert_eq!(panels, 76);
+    }
+
+    #[test]
+    fn complete_catalog_props_reproduces_851_special_entries() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let catalog: Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("tools/platform_logform_catalog_851.json")).unwrap(),
+        )
+        .unwrap();
+        let committed: Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("data/oracle_props_851.json")).unwrap(),
+        )
+        .unwrap();
+        let obj_types = catalog["object_types"].as_object().unwrap();
+        let committed_ctx = committed["contexts"].as_object().unwrap();
+
+        let mut contexts = Map::new();
+        for (ctx, cval) in committed_ctx {
+            if ctx == "Form" {
+                continue;
+            }
+            let mut pre = Map::new();
+            if let Some(props) = cval.as_object() {
+                for (pn, v) in props {
+                    if v.get("codec").and_then(Value::as_str) == Some("structural") {
+                        pre.insert(pn.clone(), v.clone());
+                    }
+                }
+            }
+            if !pre.is_empty() {
+                contexts.insert(ctx.clone(), Value::Object(pre));
+            }
+        }
+        complete_catalog_props(&mut contexts, obj_types);
+        for prop in [
+            "ScaleVariant",
+            "WindowViewMode",
+            "CreateButtonsGroupPicture",
+        ] {
+            assert_eq!(
+                contexts["Form"][prop], committed_ctx["Form"][prop],
+                "Form.{prop}"
+            );
+            let note = contexts["Form"][prop]["note"].as_str().unwrap();
+            assert!(note.contains("8.5.1"), "Form.{prop}: {note}");
+        }
+        let mut panels = 0usize;
+        for (ctx, info) in obj_types {
+            let Some(props) = info.get("properties").and_then(Value::as_object) else {
+                continue;
+            };
+            for pn in ["RowActionsPanel", "SelectedItemsActionsPanel"] {
+                if !props.contains_key(pn) {
+                    continue;
+                }
+                let expected = &committed_ctx[ctx][pn];
+                assert_eq!(&contexts[ctx][pn], expected, "{ctx}.{pn}");
+                if expected.get("codec").and_then(Value::as_str) == Some("platform_rejected") {
+                    panels += 1;
+                }
+            }
+        }
+        assert_eq!(panels, 74);
     }
 }
