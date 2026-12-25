@@ -878,24 +878,246 @@ impl ProfileSelector {
     }
 }
 
-/// Загруженный `.v8fb` бандл: один или несколько resolved-профилей.
+/// Слот ленивого декодирования: базовый профиль и overlay-варианты по маске.
 #[derive(Debug, Clone)]
+struct ProfileSlot {
+    base: OnceLock<Result<PlatformProfile, String>>,
+    variants: Vec<OnceLock<Result<PlatformProfile, String>>>,
+}
+
+impl ProfileSlot {
+    fn new(n_overlays: usize) -> Self {
+        Self {
+            base: OnceLock::new(),
+            variants: (0..(1usize << n_overlays))
+                .map(|_| OnceLock::new())
+                .collect(),
+        }
+    }
+}
+
+/// Эффективные метаданные варианта профиля (база или база+overlay).
+struct VariantMeta<'a> {
+    platform: &'a str,
+    platform_range: &'a str,
+    format: &'a str,
+    xml_schema: &'a str,
+    compat: &'a [String],
+}
+
+fn variant_meta<'a>(
+    entry: &'a ManifestProfile,
+    last_overlay: Option<&'a ManifestOverlay>,
+) -> VariantMeta<'a> {
+    match last_overlay {
+        Some(o) => VariantMeta {
+            platform: &o.platform,
+            platform_range: &o.platform_range,
+            format: &o.format,
+            xml_schema: &o.xml_schema,
+            compat: &o.compat,
+        },
+        None => VariantMeta {
+            platform: &entry.platform,
+            platform_range: &entry.platform_range,
+            format: &entry.format,
+            xml_schema: &entry.xml_schema,
+            compat: &entry.compat,
+        },
+    }
+}
+
+fn effective_variant_id(entry: &ManifestProfile, active_ids: &[String]) -> String {
+    if active_ids.is_empty() {
+        entry.id.clone()
+    } else {
+        format!("{}+{}", entry.id, active_ids.join("+"))
+    }
+}
+
+/// Активные overlay для маски в порядке объявления профиля и метаданные
+/// последнего активного overlay (как при строгой сборке варианта).
+fn active_variant_overlay<'a>(
+    entry: &ManifestProfile,
+    overlays: &'a [ManifestOverlay],
+    mask: u32,
+) -> Result<(Vec<String>, Option<&'a ManifestOverlay>), String> {
+    let mut active_ids = Vec::new();
+    let mut last = None;
+    for (bit, overlay_id) in entry.overlays.iter().enumerate() {
+        if mask & (1u32 << bit) == 0 {
+            continue;
+        }
+        active_ids.push(overlay_id.clone());
+        let overlay = overlays
+            .iter()
+            .find(|o| &o.id == overlay_id)
+            .ok_or_else(|| format!("V8FB: overlay '{overlay_id}' не найден в manifest"))?;
+        last = Some(overlay);
+    }
+    Ok((active_ids, last))
+}
+
+fn decode_templates_section(data: &[u8]) -> Result<HashMap<String, Node>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_templates(&mut r)?;
+    r.finish("templates")?;
+    Ok(value)
+}
+
+fn decode_item_meta_section(data: &[u8]) -> Result<HashMap<String, ItemMeta>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_item_meta(&mut r)?;
+    r.finish("item_meta")?;
+    Ok(value)
+}
+
+fn decode_contexts_section(
+    data: &[u8],
+) -> Result<HashMap<String, HashMap<String, PropSpec>>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_contexts(&mut r)?;
+    r.finish("contexts")?;
+    Ok(value)
+}
+
+fn decode_oracle_props_section(
+    data: &[u8],
+) -> Result<HashMap<String, HashMap<String, OracleProp>>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_oracle_props(&mut r)?;
+    r.finish("oracle_props")?;
+    Ok(value)
+}
+
+fn decode_color_maps_section(data: &[u8]) -> Result<HashMap<String, HashMap<String, i64>>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_color_maps(&mut r)?;
+    r.finish("color_maps")?;
+    Ok(value)
+}
+
+fn decode_string_map_section(data: &[u8], what: &str) -> Result<HashMap<String, String>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_string_map(&mut r)?;
+    r.finish(what)?;
+    Ok(value)
+}
+
+fn decode_nested_string_map_section(
+    data: &[u8],
+) -> Result<HashMap<String, HashMap<String, String>>, String> {
+    let mut r = Reader::new(data);
+    let value = decode_nested_string_map(&mut r)?;
+    r.finish("std_commands")?;
+    Ok(value)
+}
+
+fn decode_attrs_settings_section(data: &[u8]) -> Result<Node, String> {
+    let mut r = Reader::new(data);
+    let value = read_node(&mut r, 0)?;
+    r.finish("attrs_settings")?;
+    Ok(value)
+}
+
+fn decode_layout_section(data: &[u8]) -> Result<ProfileFormat, String> {
+    let mut r = Reader::new(data);
+    let value = decode_layout(&mut r)?;
+    r.finish("profile_layout")?;
+    Ok(value)
+}
+
+fn decode_profile_from_sections(
+    entry: &ManifestProfile,
+    sections: &HashMap<&str, &[u8]>,
+) -> Result<PlatformProfile, String> {
+    for required in REQUIRED_SECTIONS {
+        if !sections.contains_key(*required) {
+            return Err(format!(
+                "V8FB: у профиля '{}' нет секции '{required}'",
+                entry.id
+            ));
+        }
+    }
+    let get = |name: &str| -> Result<&[u8], String> {
+        sections
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("V8FB: у профиля '{}' нет секции '{name}'", entry.id))
+    };
+    let templates = decode_templates_section(get(SECTION_TEMPLATES)?)?;
+    let item_meta = decode_item_meta_section(get(SECTION_ITEM_META)?)?;
+    let contexts = decode_contexts_section(get(SECTION_CONTEXTS)?)?;
+    let oracle_props = decode_oracle_props_section(get(SECTION_ORACLE_PROPS)?)?;
+    let color_maps = decode_color_maps_section(get(SECTION_COLOR_MAPS)?)?;
+    let events = decode_string_map_section(get(SECTION_EVENTS)?, "events")?;
+    let std_pictures = decode_string_map_section(get(SECTION_STD_PICTURES)?, "std_pictures")?;
+    let std_commands = decode_nested_string_map_section(get(SECTION_STD_COMMANDS)?)?;
+    let attrs_settings = decode_attrs_settings_section(get(SECTION_ATTRS_SETTINGS)?)?;
+    let layout = decode_layout_section(get(SECTION_LAYOUT)?)?;
+    Ok(PlatformProfile {
+        id: entry.id.clone(),
+        platform: entry.platform.clone(),
+        platform_range: entry.platform_range.clone(),
+        format: entry.format.clone(),
+        xml_schema: entry.xml_schema.clone(),
+        compat: entry.compat.clone(),
+        overlays: Vec::new(),
+        layout,
+        templates,
+        item_meta,
+        oracle_props,
+        color_maps,
+        contexts,
+        events,
+        std_pictures,
+        std_commands,
+        attrs_settings,
+    })
+}
+
+/// Загруженный `.v8fb` бандл: метаданные manifest проверены при загрузке,
+/// профили и overlay-варианты декодируются лениво при выборе селектором.
+#[derive(Clone)]
 pub struct CompiledBundle {
     bundle_id: String,
     platform_range: String,
-    profiles: Vec<PlatformProfile>,
-    variants: Vec<Vec<(Vec<String>, PlatformProfile)>>,
+    slots: Vec<ProfileSlot>,
     payload_sha256: [u8; 32],
     overlay_count: usize,
     section_count: usize,
     manifest_profiles: Vec<ManifestProfile>,
     manifest_overlays: Vec<ManifestOverlay>,
     manifest_sections: Vec<ManifestSection>,
-    raw_payload: Vec<u8>,
+    raw_payload: Arc<[u8]>,
+}
+
+impl std::fmt::Debug for CompiledBundle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledBundle")
+            .field("bundle_id", &self.bundle_id)
+            .field("platform_range", &self.platform_range)
+            .field("profiles", &self.manifest_profiles.len())
+            .field("overlays", &self.overlay_count)
+            .field("sections", &self.section_count)
+            .field("payload_sha256", &hex(&self.payload_sha256))
+            .finish_non_exhaustive()
+    }
 }
 
 impl CompiledBundle {
+    /// Строгая загрузка: проверяет структуру и полностью декодирует/валидирует
+    /// все базовые профили и все overlay-варианты.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        let bundle = Self::from_bytes_lazy(bytes)?;
+        bundle.validate_all()?;
+        Ok(bundle)
+    }
+
+    /// Ленивая загрузка: проверяет заголовок, manifest, SHA-256 и секции
+    /// (fail-closed), но декодирует только выбранный селектором вариант при
+    /// `resolve`; `validate_all` выполняет полную проверку.
+    pub fn from_bytes_lazy(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() < HEADER_LEN {
             return Err(format!(
                 "V8FB: файл короче заголовка ({}, нужно минимум {HEADER_LEN})",
@@ -1093,120 +1315,15 @@ impl CompiledBundle {
             }
         }
 
-        let decode_profile = |entry: &ManifestProfile,
-                              merged: &HashMap<String, &[u8]>|
-         -> Result<PlatformProfile, String> {
+        for entry in &manifest.profiles {
             for required in REQUIRED_SECTIONS {
-                if !merged.contains_key(*required) {
+                if !section_data.contains_key(&(entry.id.as_str(), *required)) {
                     return Err(format!(
                         "V8FB: у профиля '{}' нет секции '{required}'",
                         entry.id
                     ));
                 }
             }
-            let get = |name: &str| -> Result<&[u8], String> {
-                merged
-                    .get(name)
-                    .copied()
-                    .ok_or_else(|| format!("V8FB: у профиля '{}' нет секции '{name}'", entry.id))
-            };
-            let templates = {
-                let mut r = Reader::new(get(SECTION_TEMPLATES)?);
-                let value = decode_templates(&mut r)?;
-                r.finish("templates")?;
-                value
-            };
-            let item_meta = {
-                let mut r = Reader::new(get(SECTION_ITEM_META)?);
-                let value = decode_item_meta(&mut r)?;
-                r.finish("item_meta")?;
-                value
-            };
-            let contexts = {
-                let mut r = Reader::new(get(SECTION_CONTEXTS)?);
-                let value = decode_contexts(&mut r)?;
-                r.finish("contexts")?;
-                value
-            };
-            let oracle_props = {
-                let mut r = Reader::new(get(SECTION_ORACLE_PROPS)?);
-                let value = decode_oracle_props(&mut r)?;
-                r.finish("oracle_props")?;
-                value
-            };
-            let color_maps = {
-                let mut r = Reader::new(get(SECTION_COLOR_MAPS)?);
-                let value = decode_color_maps(&mut r)?;
-                r.finish("color_maps")?;
-                value
-            };
-            let events = {
-                let mut r = Reader::new(get(SECTION_EVENTS)?);
-                let value = decode_string_map(&mut r)?;
-                r.finish("events")?;
-                value
-            };
-            let std_pictures = {
-                let mut r = Reader::new(get(SECTION_STD_PICTURES)?);
-                let value = decode_string_map(&mut r)?;
-                r.finish("std_pictures")?;
-                value
-            };
-            let std_commands = {
-                let mut r = Reader::new(get(SECTION_STD_COMMANDS)?);
-                let value = decode_nested_string_map(&mut r)?;
-                r.finish("std_commands")?;
-                value
-            };
-            let attrs_settings = {
-                let mut r = Reader::new(get(SECTION_ATTRS_SETTINGS)?);
-                let value = read_node(&mut r, 0)?;
-                r.finish("attrs_settings")?;
-                value
-            };
-            let layout = {
-                let mut r = Reader::new(get(SECTION_LAYOUT)?);
-                let value = decode_layout(&mut r)?;
-                r.finish("profile_layout")?;
-                value
-            };
-            Ok(PlatformProfile {
-                id: entry.id.clone(),
-                platform: entry.platform.clone(),
-                platform_range: entry.platform_range.clone(),
-                format: entry.format.clone(),
-                xml_schema: entry.xml_schema.clone(),
-                compat: entry.compat.clone(),
-                overlays: Vec::new(),
-                layout,
-                templates,
-                item_meta,
-                oracle_props,
-                color_maps,
-                contexts,
-                events,
-                std_pictures,
-                std_commands,
-                attrs_settings,
-            })
-        };
-
-        let mut profiles = Vec::with_capacity(manifest.profiles.len());
-        let mut variants: Vec<Vec<(Vec<String>, PlatformProfile)>> =
-            Vec::with_capacity(manifest.profiles.len());
-        for entry in &manifest.profiles {
-            let mut base: HashMap<String, &[u8]> = HashMap::new();
-            for &(owner, name) in section_data.keys() {
-                if owner == entry.id {
-                    base.insert(name.to_string(), section_data[&(owner, name)]);
-                }
-            }
-            let base_profile = decode_profile(entry, &base)?;
-            base_profile
-                .validate()
-                .map_err(|e| format!("{e} (профиль '{}')", entry.id))?;
-            profiles.push(base_profile);
-
             let n_overlays = entry.overlays.len();
             if n_overlays > 8 {
                 return Err(format!(
@@ -1214,86 +1331,26 @@ impl CompiledBundle {
                     entry.id
                 ));
             }
-            let mut profile_variants = Vec::new();
-            for mask in 0u32..(1u32 << n_overlays) {
-                let mut active_ids: Vec<String> = Vec::new();
-                let mut merged = base.clone();
-                for (i, overlay_id) in entry.overlays.iter().enumerate() {
-                    if mask & (1u32 << i) == 0 {
-                        continue;
-                    }
-                    active_ids.push(overlay_id.clone());
-                    for &(owner, name) in section_data.keys() {
-                        if owner == overlay_id.as_str() {
-                            merged.insert(name.to_string(), section_data[&(owner, name)]);
-                        }
-                    }
-                }
-                let mut effective = entry.clone();
-                effective.id = if active_ids.is_empty() {
-                    entry.id.clone()
-                } else {
-                    format!("{}+{}", entry.id, active_ids.join("+"))
-                };
-                let mut overlay_meta = None;
-                if let Some(last_id) = active_ids.last() {
-                    let o = manifest
-                        .overlays
-                        .iter()
-                        .find(|o| o.id == *last_id)
-                        .ok_or_else(|| format!("V8FB: overlay '{last_id}' не найден в manifest"))?;
-                    effective.platform = o.platform.clone();
-                    effective.platform_range = o.platform_range.clone();
-                    effective.format = o.format.clone();
-                    effective.xml_schema = o.xml_schema.clone();
-                    effective.compat = o.compat.clone();
-                    overlay_meta = Some(o.clone());
-                }
-                let mut profile = decode_profile(&effective, &merged)?;
-                profile.overlays = active_ids.clone();
-                if let Some(o) = &overlay_meta {
-                    profile.platform = o.platform.clone();
-                    profile.platform_range = o.platform_range.clone();
-                    profile.format = o.format.clone();
-                    profile.xml_schema = o.xml_schema.clone();
-                    profile.compat = o.compat.clone();
-                    let code = platform_version_code(&o.platform)?;
-                    profile.layout.platform_version = code;
-                    let parts: Vec<&str> = o.platform.split('.').collect();
-                    profile.layout.platform_version_patch = if parts.len() == 4 {
-                        parts[3].to_string()
-                    } else {
-                        "0".to_string()
-                    };
-                }
-                profile.validate().map_err(|e| {
-                    format!("{e} (профиль '{}', overlay {:?})", entry.id, active_ids)
-                })?;
-                if !active_ids.is_empty() {
-                    let base_ref = profiles.last().expect("базовый профиль уже добавлен");
-                    validate_overlay_monotonic(base_ref, &profile).map_err(|e| {
-                        format!("{e} (профиль '{}', overlay {:?})", entry.id, active_ids)
-                    })?;
-                }
-                profile_variants.push((active_ids, profile));
-            }
-            variants.push(profile_variants);
         }
 
+        let slots = manifest
+            .profiles
+            .iter()
+            .map(|entry| ProfileSlot::new(entry.overlays.len()))
+            .collect();
         let overlay_count = manifest.overlays.len();
         let section_count = manifest.sections.len();
         Ok(Self {
             bundle_id: manifest.bundle_id,
             platform_range: manifest.platform_range,
-            profiles,
-            variants,
+            slots,
             payload_sha256,
             overlay_count,
             section_count,
             manifest_profiles: manifest.profiles,
             manifest_overlays: manifest.overlays,
             manifest_sections: manifest.sections,
-            raw_payload: payload.to_vec(),
+            raw_payload: Arc::from(payload),
         })
     }
 
@@ -1307,13 +1364,22 @@ impl CompiledBundle {
         Self::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
     }
 
+    /// Ленивая загрузка файла: структурные проверки выполняются сразу,
+    /// декодирование профиля — при `resolve`/`validate_all`.
+    pub fn load_file_lazy(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::load_file_limited_lazy(path.as_ref(), crate::auto_bundle::BUNDLE_MAX_BYTES)
+    }
+
+    fn load_file_limited_lazy(path: &Path, limit: u64) -> Result<Self, String> {
+        let bytes = crate::auto_bundle::read_file_limited(path, limit)?;
+        Self::from_bytes_lazy(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         if self.manifest_profiles.is_empty() {
             return Err("V8FB: нельзя собрать бандл без профилей".into());
         }
-        for profile in &self.profiles {
-            profile.validate()?;
-        }
+        self.validate_all()?;
         let manifest = Manifest {
             bundle_id: self.bundle_id.clone(),
             platform_range: self.platform_range.clone(),
@@ -1321,7 +1387,7 @@ impl CompiledBundle {
             overlays: self.manifest_overlays.clone(),
             sections: self.manifest_sections.clone(),
         };
-        assemble_bundle(&manifest, &self.raw_payload)
+        assemble_bundle(&manifest, &self.raw_payload[..])
     }
 
     pub fn bundle_id(&self) -> &str {
@@ -1332,16 +1398,37 @@ impl CompiledBundle {
         &self.platform_range
     }
 
-    pub fn profiles(&self) -> &[PlatformProfile] {
-        &self.profiles
+    /// Число базовых профилей в manifest.
+    pub fn profile_count(&self) -> usize {
+        self.manifest_profiles.len()
+    }
+
+    /// Число resolved-вариантов (база и комбинации `база+overlay`).
+    pub fn resolved_variant_count(&self) -> usize {
+        self.manifest_profiles
+            .iter()
+            .map(|entry| 1usize << entry.overlays.len())
+            .sum()
+    }
+
+    /// Все базовые профили (декодирует и валидирует их при необходимости).
+    pub fn profiles(&self) -> Result<Vec<&PlatformProfile>, String> {
+        (0..self.manifest_profiles.len())
+            .map(|idx| self.base_profile(idx))
+            .collect()
     }
 
     /// Все resolved-варианты профилей (база и комбинации `база+overlay`)
     /// в порядке объявления профилей и масок overlay.
-    pub fn resolved_variants(&self) -> impl Iterator<Item = &PlatformProfile> {
-        self.variants
-            .iter()
-            .flat_map(|variants| variants.iter().map(|(_, profile)| profile))
+    pub fn resolved_variants(&self) -> Result<Vec<&PlatformProfile>, String> {
+        let mut out = Vec::with_capacity(self.resolved_variant_count());
+        for idx in 0..self.manifest_profiles.len() {
+            let variants = self.slots[idx].variants.len();
+            for mask in 0..variants {
+                out.push(self.variant_profile(idx, mask as u32)?);
+            }
+        }
+        Ok(out)
     }
 
     pub fn payload_sha256(&self) -> [u8; 32] {
@@ -1371,9 +1458,6 @@ impl CompiledBundle {
     /// Полностью пустой селектор (`resolve_default`) для совместимости
     /// применяет все объявленные overlay профиля.
     pub fn resolve(&self, selector: &ProfileSelector) -> Result<&PlatformProfile, String> {
-        for profile in &self.profiles {
-            profile.validate()?;
-        }
         let platform_version = selector
             .platform
             .as_ref()
@@ -1400,29 +1484,21 @@ impl CompiledBundle {
         }
         let has_effective_fields =
             selector.format.is_some() || selector.xml_schema.is_some() || selector.compat.is_some();
-        let mut matched: Vec<&PlatformProfile> = Vec::new();
-        for (idx, profile) in self.profiles.iter().enumerate() {
-            let declared = self
-                .manifest_profiles
-                .get(idx)
-                .map(|p| p.overlays.as_slice())
-                .unwrap_or(&[]);
-            let variants = match self.variants.get(idx) {
-                Some(vars) => vars,
-                None => continue,
-            };
+        let mut matched: Vec<(usize, u32)> = Vec::new();
+        for (idx, entry) in self.manifest_profiles.iter().enumerate() {
             if selector.platform.is_some() {
                 let Some(version) = &platform_version else {
                     continue;
                 };
-                let Ok(base_range) = PlatformRange::parse(&profile.platform_range) else {
+                let Ok(base_range) = PlatformRange::parse(&entry.platform_range) else {
                     continue;
                 };
                 if !base_range.contains(version) {
                     continue;
                 }
-                let mut active_ids: Vec<String> = Vec::new();
-                for overlay_id in declared {
+                let mut mask = 0u32;
+                let mut last_overlay = None;
+                for (bit, overlay_id) in entry.overlays.iter().enumerate() {
                     let Some(o) = self.manifest_overlays.iter().find(|o| &o.id == overlay_id)
                     else {
                         continue;
@@ -1430,88 +1506,280 @@ impl CompiledBundle {
                     if let Ok(range) = PlatformRange::parse(&o.platform_range)
                         && range.contains(version)
                     {
-                        active_ids.push(overlay_id.clone());
+                        mask |= 1u32 << bit;
+                        last_overlay = Some(o);
                     }
                 }
-                if let Some((_, variant)) = variants.iter().find(|(ids, _)| ids == &active_ids)
-                    && selector.matches_effective(
-                        &variant.format,
-                        &variant.xml_schema,
-                        &variant.compat,
-                    )
-                {
-                    matched.push(variant);
+                let meta = variant_meta(entry, last_overlay);
+                if selector.matches_effective(meta.format, meta.xml_schema, meta.compat) {
+                    matched.push((idx, mask));
                 }
             } else if !has_effective_fields {
                 // resolve_default без полей селектора: совместимое поведение —
                 // применить все объявленные overlay профиля.
-                let all_ids: Vec<String> = declared.to_vec();
-                if let Some((_, variant)) = variants.iter().find(|(ids, _)| ids == &all_ids) {
-                    matched.push(variant);
-                }
+                let mask = (1u32 << entry.overlays.len()) - 1;
+                matched.push((idx, mask));
             } else {
-                for (_, variant) in variants {
-                    if selector.matches_effective(
-                        &variant.format,
-                        &variant.xml_schema,
-                        &variant.compat,
-                    ) {
-                        matched.push(variant);
+                for mask in 0..(1u32 << entry.overlays.len()) {
+                    let (_, last_overlay) =
+                        active_variant_overlay(entry, &self.manifest_overlays, mask)?;
+                    let meta = variant_meta(entry, last_overlay);
+                    if selector.matches_effective(meta.format, meta.xml_schema, meta.compat) {
+                        matched.push((idx, mask));
                     }
                 }
             }
         }
-        match matched.as_slice() {
-            [profile] => Ok(*profile),
-            [] => {
-                let mut available = Vec::new();
-                for vars in &self.variants {
-                    for (ids, p) in vars {
-                        let active = if ids.is_empty() {
-                            String::new()
-                        } else {
-                            format!(", active_overlays={ids:?}")
-                        };
-                        available.push(format!(
-                            "{} (platform={}, range={}, format={}, xml={}, compat={:?}, overlays={:?}{active})",
-                            p.id,
-                            p.platform,
-                            p.platform_range,
-                            p.format,
-                            p.xml_schema,
-                            p.compat,
-                            p.overlays
-                        ));
-                    }
+        if let [(idx, mask)] = matched.as_slice() {
+            return self.variant_profile(*idx, *mask);
+        }
+        if matched.is_empty() {
+            let mut available = Vec::new();
+            for entry in &self.manifest_profiles {
+                for mask in 0..(1u32 << entry.overlays.len()) {
+                    let (active_ids, last_overlay) =
+                        active_variant_overlay(entry, &self.manifest_overlays, mask)?;
+                    let meta = variant_meta(entry, last_overlay);
+                    let id = effective_variant_id(entry, &active_ids);
+                    let active = if active_ids.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", active_overlays={active_ids:?}")
+                    };
+                    available.push(format!(
+                        "{id} (platform={}, range={}, format={}, xml={}, compat={:?}, overlays={:?}{active})",
+                        meta.platform,
+                        meta.platform_range,
+                        meta.format,
+                        meta.xml_schema,
+                        meta.compat,
+                        active_ids
+                    ));
                 }
-                let reason = if selector_errors.is_empty() {
-                    String::new()
-                } else {
-                    format!("; {}", selector_errors.join("; "))
-                };
-                Err(format!(
-                    "V8FB '{}': нет профиля под селектор platform={:?}, format={:?}, xml={:?}, compat={:?}{reason}; доступны: {}",
-                    self.bundle_id,
-                    selector.platform,
-                    selector.format,
-                    selector.xml_schema,
-                    selector.compat,
-                    available.join("; ")
-                ))
             }
-            many => Err(format!(
-                "V8FB '{}': селектор неоднозначен, подходят профили: {}",
+            let reason = if selector_errors.is_empty() {
+                String::new()
+            } else {
+                format!("; {}", selector_errors.join("; "))
+            };
+            return Err(format!(
+                "V8FB '{}': нет профиля под селектор platform={:?}, format={:?}, xml={:?}, compat={:?}{reason}; доступны: {}",
                 self.bundle_id,
-                many.iter()
-                    .map(|p| p.id.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )),
+                selector.platform,
+                selector.format,
+                selector.xml_schema,
+                selector.compat,
+                available.join("; ")
+            ));
         }
+        let mut ids: Vec<String> = Vec::with_capacity(matched.len());
+        for &(idx, mask) in &matched {
+            let entry = &self.manifest_profiles[idx];
+            let (active_ids, _) = active_variant_overlay(entry, &self.manifest_overlays, mask)?;
+            ids.push(effective_variant_id(entry, &active_ids));
+        }
+        Err(format!(
+            "V8FB '{}': селектор неоднозначен, подходят профили: {}",
+            self.bundle_id,
+            ids.join(", ")
+        ))
     }
 
     pub fn resolve_default(&self) -> Result<&PlatformProfile, String> {
         self.resolve(&ProfileSelector::default())
+    }
+
+    /// Полная проверка lazy-бандла: декодирует и валидирует все базовые
+    /// профили и все overlay-варианты (ошибки кэшируются в слотах).
+    pub fn validate_all(&self) -> Result<(), String> {
+        for idx in 0..self.manifest_profiles.len() {
+            self.base_profile(idx)?;
+            let variants = self.slots[idx].variants.len();
+            for mask in 1..variants {
+                self.variant_profile(idx, mask as u32)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn section_slice(&self, owner: &str, name: &str) -> Option<&[u8]> {
+        self.manifest_sections
+            .iter()
+            .find(|section| section.owner == owner && section.name == name)
+            .map(|section| {
+                let start = section.offset as usize;
+                let end = start + section.len as usize;
+                &self.raw_payload[start..end]
+            })
+    }
+
+    fn base_sections(&self, idx: usize) -> HashMap<&str, &[u8]> {
+        let entry = &self.manifest_profiles[idx];
+        let mut sections = HashMap::new();
+        for section in &self.manifest_sections {
+            if section.owner == entry.id {
+                let start = section.offset as usize;
+                let end = start + section.len as usize;
+                sections.insert(section.name.as_str(), &self.raw_payload[start..end]);
+            }
+        }
+        sections
+    }
+
+    fn compute_base_profile(&self, idx: usize) -> Result<PlatformProfile, String> {
+        let entry = &self.manifest_profiles[idx];
+        let sections = self.base_sections(idx);
+        let profile = decode_profile_from_sections(entry, &sections)?;
+        profile
+            .validate()
+            .map_err(|e| format!("{e} (профиль '{}')", entry.id))?;
+        Ok(profile)
+    }
+
+    fn compute_variant_profile(
+        &self,
+        idx: usize,
+        mask: u32,
+        base: &PlatformProfile,
+    ) -> Result<PlatformProfile, String> {
+        let entry = &self.manifest_profiles[idx];
+        let (active_ids, last_overlay) =
+            active_variant_overlay(entry, &self.manifest_overlays, mask)?;
+        // Для каждого имени секции последний активный overlay, содержащий её,
+        // перекрывает базу (как при сборке merged-карты в строгом пути).
+        let mut override_provider: HashMap<&str, &str> = HashMap::new();
+        for overlay_id in &active_ids {
+            for section in &self.manifest_sections {
+                if section.owner == *overlay_id {
+                    override_provider.insert(section.name.as_str(), overlay_id.as_str());
+                }
+            }
+        }
+        let mut templates = None;
+        let mut item_meta = None;
+        let mut contexts = None;
+        let mut oracle_props = None;
+        let mut color_maps = None;
+        let mut events = None;
+        let mut std_pictures = None;
+        let mut std_commands = None;
+        let mut attrs_settings = None;
+        let mut layout = None;
+        for name in REQUIRED_SECTIONS {
+            let Some(provider) = override_provider.get(*name) else {
+                continue;
+            };
+            let data = self
+                .section_slice(provider, name)
+                .ok_or_else(|| format!("V8FB: у профиля '{}' нет секции '{name}'", entry.id))?;
+            match *name {
+                SECTION_TEMPLATES => templates = Some(decode_templates_section(data)?),
+                SECTION_ITEM_META => item_meta = Some(decode_item_meta_section(data)?),
+                SECTION_CONTEXTS => contexts = Some(decode_contexts_section(data)?),
+                SECTION_ORACLE_PROPS => oracle_props = Some(decode_oracle_props_section(data)?),
+                SECTION_COLOR_MAPS => color_maps = Some(decode_color_maps_section(data)?),
+                SECTION_EVENTS => events = Some(decode_string_map_section(data, "events")?),
+                SECTION_STD_PICTURES => {
+                    std_pictures = Some(decode_string_map_section(data, "std_pictures")?)
+                }
+                SECTION_STD_COMMANDS => {
+                    std_commands = Some(decode_nested_string_map_section(data)?)
+                }
+                SECTION_ATTRS_SETTINGS => {
+                    attrs_settings = Some(decode_attrs_settings_section(data)?)
+                }
+                SECTION_LAYOUT => layout = Some(decode_layout_section(data)?),
+                _ => {}
+            }
+        }
+        let mut layout = match layout {
+            Some(layout) => layout,
+            None => base.layout.clone(),
+        };
+        if let Some(o) = last_overlay {
+            layout.platform_version = platform_version_code(&o.platform)?;
+            let parts: Vec<&str> = o.platform.split('.').collect();
+            layout.platform_version_patch = if parts.len() == 4 {
+                parts[3].to_string()
+            } else {
+                "0".to_string()
+            };
+        }
+        let meta = variant_meta(entry, last_overlay);
+        let profile = PlatformProfile {
+            id: effective_variant_id(entry, &active_ids),
+            platform: meta.platform.to_string(),
+            platform_range: meta.platform_range.to_string(),
+            format: meta.format.to_string(),
+            xml_schema: meta.xml_schema.to_string(),
+            compat: meta.compat.to_vec(),
+            overlays: active_ids.clone(),
+            layout,
+            templates: match templates {
+                Some(value) => value,
+                None => base.templates.clone(),
+            },
+            item_meta: match item_meta {
+                Some(value) => value,
+                None => base.item_meta.clone(),
+            },
+            contexts: match contexts {
+                Some(value) => value,
+                None => base.contexts.clone(),
+            },
+            oracle_props: match oracle_props {
+                Some(value) => value,
+                None => base.oracle_props.clone(),
+            },
+            color_maps: match color_maps {
+                Some(value) => value,
+                None => base.color_maps.clone(),
+            },
+            events: match events {
+                Some(value) => value,
+                None => base.events.clone(),
+            },
+            std_pictures: match std_pictures {
+                Some(value) => value,
+                None => base.std_pictures.clone(),
+            },
+            std_commands: match std_commands {
+                Some(value) => value,
+                None => base.std_commands.clone(),
+            },
+            attrs_settings: match attrs_settings {
+                Some(value) => value,
+                None => base.attrs_settings.clone(),
+            },
+        };
+        profile
+            .validate()
+            .map_err(|e| format!("{e} (профиль '{}', overlay {:?})", entry.id, active_ids))?;
+        validate_overlay_monotonic(base, &profile)
+            .map_err(|e| format!("{e} (профиль '{}', overlay {:?})", entry.id, active_ids))?;
+        Ok(profile)
+    }
+
+    fn base_profile(&self, idx: usize) -> Result<&PlatformProfile, String> {
+        let slot = &self.slots[idx].base;
+        match slot.get_or_init(|| self.compute_base_profile(idx)) {
+            Ok(profile) => Ok(profile),
+            Err(error) => Err(error.clone()),
+        }
+    }
+
+    fn variant_profile(&self, idx: usize, mask: u32) -> Result<&PlatformProfile, String> {
+        if mask == 0 {
+            return self.base_profile(idx);
+        }
+        let slot = &self.slots[idx].variants[mask as usize];
+        match slot.get_or_init(|| {
+            let base = self.base_profile(idx)?;
+            self.compute_variant_profile(idx, mask, base)
+        }) {
+            Ok(profile) => Ok(profile),
+            Err(error) => Err(error.clone()),
+        }
     }
 }
 
@@ -1591,7 +1859,7 @@ pub fn load_process(path: impl AsRef<Path>) -> Result<Arc<CompiledBundle>, Strin
             return Ok(cached.bundle.clone());
         }
     }
-    let loaded = Arc::new(CompiledBundle::load_file(&key)?);
+    let loaded = Arc::new(CompiledBundle::load_file_lazy(&key)?);
     // Кэшируем, только если файл не изменился за время чтения.
     let stable = file_fingerprint(&key).is_ok_and(|after| after == fingerprint);
     if !stable {
@@ -3741,27 +4009,19 @@ pub fn compile_bundle_from_data(
     let platform_range = profile.platform_range.clone();
     let bundle_range = PlatformRange::parse(&platform_range)
         .map_err(|e| format!("V8FB: platform_range бандла: {e}"))?;
-    let variants = vec![vec![(Vec::new(), profile.clone())]];
     let profiles = vec![profile];
     let (manifest_profiles, manifest_overlays, manifest_sections, raw_payload) =
         encode_profiles_layout(&profiles, &bundle_range)?;
-    let payload_sha256 = hash32(&raw_payload);
-    let bundle = CompiledBundle {
+    let manifest = Manifest {
         bundle_id,
         platform_range,
-        profiles,
-        variants,
-        payload_sha256,
-        overlay_count: manifest_overlays.len(),
-        section_count: manifest_sections.len(),
-        manifest_profiles,
-        manifest_overlays,
-        manifest_sections,
-        raw_payload,
+        profiles: manifest_profiles,
+        overlays: manifest_overlays,
+        sections: manifest_sections,
     };
-    let bytes = bundle.to_bytes()?;
+    let bytes = assemble_bundle(&manifest, &raw_payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 1 {
+    if decoded.profiles()?.len() != 1 {
         return Err("V8FB: после компиляции ожидался один профиль".into());
     }
     if decoded.to_bytes()? != bytes {
@@ -3982,7 +4242,7 @@ pub fn compile_range_bundle_from_data(
     };
     let bytes = assemble_bundle(&manifest, &payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 3 || decoded.overlay_count() != 2 {
+    if decoded.profiles()?.len() != 3 || decoded.overlay_count() != 2 {
         return Err("V8FB: после диапазонной сборки ожидалось 3 профиля и 2 overlay".into());
     }
     let p20 = decoded.resolve(&ProfileSelector::new().platform("8.3.20"))?;
@@ -4239,7 +4499,7 @@ pub fn compile_range_bundle_85_from_data(
     };
     let bytes = assemble_bundle(&manifest, &payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 5 || decoded.overlay_count() != 2 {
+    if decoded.profiles()?.len() != 5 || decoded.overlay_count() != 2 {
         return Err("V8FB: после диапазонной сборки 8.5 ожидалось 5 профилей и 2 overlay".into());
     }
     for sel in [
@@ -4321,27 +4581,19 @@ pub fn compile_bundle_851_from_data(
     let platform_range = profile.platform_range.clone();
     let bundle_range = PlatformRange::parse(&platform_range)
         .map_err(|e| format!("V8FB: platform_range бандла: {e}"))?;
-    let variants = vec![vec![(Vec::new(), profile.clone())]];
     let profiles = vec![profile];
     let (manifest_profiles, manifest_overlays, manifest_sections, raw_payload) =
         encode_profiles_layout(&profiles, &bundle_range)?;
-    let payload_sha256 = hash32(&raw_payload);
-    let bundle = CompiledBundle {
+    let manifest = Manifest {
         bundle_id,
         platform_range,
-        profiles,
-        variants,
-        payload_sha256,
-        overlay_count: manifest_overlays.len(),
-        section_count: manifest_sections.len(),
-        manifest_profiles,
-        manifest_overlays,
-        manifest_sections,
-        raw_payload,
+        profiles: manifest_profiles,
+        overlays: manifest_overlays,
+        sections: manifest_sections,
     };
-    let bytes = bundle.to_bytes()?;
+    let bytes = assemble_bundle(&manifest, &raw_payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 1 || decoded.overlay_count() != 0 {
+    if decoded.profiles()?.len() != 1 || decoded.overlay_count() != 0 {
         return Err("V8FB: после сборки бандла 8.5.1 ожидался 1 профиль без overlays".into());
     }
     if decoded.platform_range() != ">=8.5.1,<8.5.4" {
@@ -4398,27 +4650,19 @@ pub fn compile_bundle_85_from_data(
     let platform_range = profile.platform_range.clone();
     let bundle_range = PlatformRange::parse(&platform_range)
         .map_err(|e| format!("V8FB: platform_range бандла: {e}"))?;
-    let variants = vec![vec![(Vec::new(), profile.clone())]];
     let profiles = vec![profile];
     let (manifest_profiles, manifest_overlays, manifest_sections, raw_payload) =
         encode_profiles_layout(&profiles, &bundle_range)?;
-    let payload_sha256 = hash32(&raw_payload);
-    let bundle = CompiledBundle {
+    let manifest = Manifest {
         bundle_id,
         platform_range,
-        profiles,
-        variants,
-        payload_sha256,
-        overlay_count: manifest_overlays.len(),
-        section_count: manifest_sections.len(),
-        manifest_profiles,
-        manifest_overlays,
-        manifest_sections,
-        raw_payload,
+        profiles: manifest_profiles,
+        overlays: manifest_overlays,
+        sections: manifest_sections,
     };
-    let bytes = bundle.to_bytes()?;
+    let bytes = assemble_bundle(&manifest, &raw_payload)?;
     let decoded = CompiledBundle::from_bytes(&bytes)?;
-    if decoded.profiles().len() != 1 || decoded.overlay_count() != 0 {
+    if decoded.profiles()?.len() != 1 || decoded.overlay_count() != 0 {
         return Err("V8FB: после сборки бандла 8.5.4 ожидался 1 профиль без overlays".into());
     }
     if decoded.platform_range() != ">=8.5.4,<8.6" {
@@ -4476,7 +4720,7 @@ mod tests {
     }
 
     fn fixture_profile() -> PlatformProfile {
-        fixture_bundle().profiles()[0].clone()
+        fixture_bundle().profiles().unwrap()[0].clone()
     }
 
     fn manifest_profile(profile: &PlatformProfile) -> ManifestProfile {
@@ -4547,8 +4791,8 @@ mod tests {
         configure: impl FnOnce(&mut ManifestProfile, &mut ManifestOverlay),
     ) -> Vec<u8> {
         let base = fixture_bundle();
-        let profile = base.profiles()[0].clone();
-        let mut payload = base.raw_payload.clone();
+        let profile = base.profiles().unwrap()[0].clone();
+        let mut payload = base.raw_payload.to_vec();
         let mut sections = base.manifest_sections.clone();
         let mut events = profile.events.clone();
         assert!(!events.contains_key("OverlayAddedEvent"));
@@ -4700,7 +4944,7 @@ mod tests {
     fn loads_fixture_bundle_and_resolves_profile() {
         let bundle = CompiledBundle::load_file(fixture_path()).unwrap();
         assert_eq!(bundle.bundle_id(), "platform-8.3.20");
-        assert_eq!(bundle.profiles().len(), 1);
+        assert_eq!(bundle.profiles().unwrap().len(), 1);
         let profile = bundle
             .resolve(
                 &ProfileSelector::new()
@@ -4767,10 +5011,13 @@ mod tests {
         assert_eq!(reencoded, bytes, "to_bytes должен сохранять полные байты");
         let second = CompiledBundle::from_bytes(&reencoded).unwrap();
         assert_eq!(bundle.bundle_id(), second.bundle_id());
-        assert_eq!(bundle.profiles().len(), second.profiles().len());
         assert_eq!(
-            bundle.profiles(),
-            second.profiles(),
+            bundle.profiles().unwrap().len(),
+            second.profiles().unwrap().len()
+        );
+        assert_eq!(
+            bundle.profiles().unwrap(),
+            second.profiles().unwrap(),
             "профили должны совпадать полностью"
         );
         assert_eq!(bundle.payload_sha256(), second.payload_sha256());
@@ -4800,7 +5047,7 @@ mod tests {
         let second = CompiledBundle::from_bytes(&reencoded).unwrap();
         assert_eq!(second.overlay_count(), 1);
         assert_eq!(second.section_count(), bundle.section_count());
-        assert_eq!(second.profiles(), bundle.profiles());
+        assert_eq!(second.profiles().unwrap(), bundle.profiles().unwrap());
         assert_eq!(second.bundle_id(), bundle.bundle_id());
     }
 
@@ -5319,13 +5566,16 @@ mod tests {
         let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
         assert!(err.contains("platform_range"), "{err}");
 
-        let mut bundle = fixture_bundle();
         let mut invalid = base.clone();
         invalid.format = "4/50".into();
         invalid.layout.form_format = 4;
         invalid.layout.form_layout = 50;
-        bundle.profiles = vec![invalid];
-        let err = bundle.resolve_default().unwrap_err();
+        let sections = encode_profile_sections(&invalid).unwrap();
+        let bytes = bundle_from_sections(&invalid, sections, Vec::new(), Vec::new());
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("4/50"), "{err}");
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
         assert!(err.contains("4/50"), "{err}");
     }
 
@@ -5613,9 +5863,11 @@ mod tests {
         let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
         assert!(err.contains("platform_version_patch"), "{err}");
 
-        let mut bundle = fixture_bundle();
-        bundle.profiles = vec![bad_major];
-        let err = bundle.resolve_default().unwrap_err();
+        let sections = encode_profile_sections(&bad_major).unwrap();
+        let bytes = bundle_from_sections(&bad_major, sections, Vec::new(), Vec::new());
+        assert!(CompiledBundle::from_bytes(&bytes).is_err());
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
         assert!(err.contains("версия контейнера"), "{err}");
     }
 
@@ -6036,5 +6288,206 @@ mod tests {
             "platform-8.3.20"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn repo_path(rel: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+    }
+
+    fn duplicate_templates_section(profile: &PlatformProfile) -> Vec<u8> {
+        let tpl_node = profile.templates["FormHead"].clone();
+        let mut data = Vec::new();
+        put_usize(&mut data, 2, "count").unwrap();
+        put_str(&mut data, "FormHead").unwrap();
+        put_node(&mut data, &tpl_node).unwrap();
+        put_str(&mut data, "FormHead").unwrap();
+        put_node(&mut data, &tpl_node).unwrap();
+        data
+    }
+
+    #[test]
+    fn lazy_resolve_matches_strict_for_range_and_combined_fixtures() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "profiles/platform-range-8.3.20-8.3.27.v8fb",
+                &["8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27"],
+            ),
+            (
+                "tests/fixtures/platform-range-8.3.20-8.5.v8fb",
+                &[
+                    "8.3.20", "8.3.21", "8.3.22", "8.3.23", "8.3.27", "8.5.1", "8.5.4",
+                ],
+            ),
+        ];
+        for (rel, platforms) in cases {
+            let bytes = std::fs::read(repo_path(rel)).unwrap();
+            let strict = CompiledBundle::from_bytes(&bytes).unwrap();
+            let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+            assert_eq!(lazy.profile_count(), strict.profile_count(), "{rel}");
+            assert_eq!(
+                lazy.resolved_variant_count(),
+                strict.resolved_variant_count(),
+                "{rel}"
+            );
+            for platform in *platforms {
+                let selector = ProfileSelector::new().platform(*platform);
+                let strict_profile = strict.resolve(&selector).unwrap();
+                let lazy_profile = lazy.resolve(&selector).unwrap();
+                assert_eq!(lazy_profile, strict_profile, "{rel} @ {platform}");
+                let again = lazy.resolve(&selector).unwrap();
+                assert!(
+                    std::ptr::eq(lazy_profile, again),
+                    "{rel} @ {platform}: resolve должен кэшировать профиль"
+                );
+            }
+            assert_eq!(
+                lazy.profiles().unwrap(),
+                strict.profiles().unwrap(),
+                "{rel}: базовые профили"
+            );
+            assert_eq!(
+                lazy.resolved_variants().unwrap(),
+                strict.resolved_variants().unwrap(),
+                "{rel}: resolved-варианты"
+            );
+        }
+    }
+
+    #[test]
+    fn lazy_load_defers_corrupt_content_until_selected_or_validated() {
+        let first = fixture_profile();
+        let mut second = first.clone();
+        second.id = "platform-8.3.21".into();
+        second.platform = "8.3.21".into();
+        second.platform_range = ">=8.3.21,<8.3.22".into();
+        second.xml_schema = "2.14".into();
+        second.compat = vec!["8.3.21".into()];
+        second.layout.platform_version = "80321".into();
+        let mut second_sections = encode_profile_sections(&second).unwrap();
+        let duplicate = duplicate_templates_section(&second);
+        for (name, data) in &mut second_sections {
+            if *name == SECTION_TEMPLATES {
+                *data = duplicate.clone();
+            }
+        }
+        let mut payload = Vec::new();
+        let mut sections = Vec::new();
+        for (owner, data_sections) in [
+            (&first.id, encode_profile_sections(&first).unwrap()),
+            (&second.id, second_sections),
+        ] {
+            for (name, data) in data_sections {
+                let offset = payload.len() as u32;
+                let len = data.len() as u32;
+                let sha256 = hash32(&data);
+                payload.extend_from_slice(&data);
+                sections.push(ManifestSection {
+                    owner: owner.clone(),
+                    name: name.to_string(),
+                    offset,
+                    len,
+                    sha256,
+                });
+            }
+        }
+        let manifest = Manifest {
+            bundle_id: "lazy-corrupt-second".into(),
+            platform_range: ">=8.3.20,<8.3.22".into(),
+            profiles: vec![manifest_profile(&first), manifest_profile(&second)],
+            overlays: Vec::new(),
+            sections,
+        };
+        let bytes = assemble_bundle(&manifest, &payload).unwrap();
+
+        // Строгий from_bytes ловит битое содержимое сразу.
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("дублирующийся ключ"), "{err}");
+
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        // Невыбранный битый профиль не декодируется.
+        let p20 = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.20"))
+            .unwrap();
+        assert_eq!(p20.id, "platform-8.3.20");
+        // Ошибка проявляется при выборе битого профиля и в validate_all.
+        let err = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.21"))
+            .unwrap_err();
+        assert!(err.contains("дублирующийся ключ"), "{err}");
+        let err = lazy.validate_all().unwrap_err();
+        assert!(err.contains("дублирующийся ключ"), "{err}");
+        let err_again = lazy
+            .resolve(&ProfileSelector::new().platform("8.3.21"))
+            .unwrap_err();
+        assert_eq!(err, err_again, "ошибка слота должна кэшироваться");
+
+        // Битый overlay: lazy-загрузка проходит, ошибка — на resolve/validate_all.
+        let base = fixture_profile();
+        let (name, _) = base.events.iter().next().expect("events непуст");
+        let mut events = base.events.clone();
+        assert!(events.remove(name).is_some());
+        let bytes = bundle_with_events_overlay(&base, &events, "overlay-events-dropped");
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("удаляет событие"), "{err}");
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
+        assert!(err.contains("удаляет событие"), "{err}");
+        let err = lazy.validate_all().unwrap_err();
+        assert!(err.contains("удаляет событие"), "{err}");
+    }
+
+    #[test]
+    fn lazy_load_rejects_structural_errors_immediately() {
+        let bytes = fixture_bytes();
+
+        let mut bad_magic = bytes.clone();
+        bad_magic[..4].copy_from_slice(b"XXXX");
+        let err = CompiledBundle::from_bytes_lazy(&bad_magic).unwrap_err();
+        assert!(err.contains("неверный magic"), "{err}");
+
+        let mut bad_payload = bytes;
+        let last = bad_payload.len() - 1;
+        bad_payload[last] ^= 0xff;
+        let err = CompiledBundle::from_bytes_lazy(&bad_payload).unwrap_err();
+        assert!(err.contains("payload"), "{err}");
+
+        // Отсутствие обязательной секции проверяется уже при lazy-загрузке.
+        let profile = fixture_profile();
+        let sections: Vec<_> = encode_profile_sections(&profile)
+            .unwrap()
+            .into_iter()
+            .filter(|(name, _)| *name != SECTION_EVENTS)
+            .collect();
+        let bytes = bundle_from_sections(&profile, sections, Vec::new(), Vec::new());
+        let err = CompiledBundle::from_bytes_lazy(&bytes).unwrap_err();
+        assert!(err.contains("нет секции 'events'"), "{err}");
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(err.contains("нет секции 'events'"), "{err}");
+    }
+
+    #[test]
+    fn lazy_bundle_supports_clone_debug_and_load_file_lazy() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<CompiledBundle>();
+
+        let path = repo_path("profiles/platform-range-8.3.20-8.3.27.v8fb");
+        let lazy = CompiledBundle::load_file_lazy(&path).unwrap();
+        let debug_before = format!("{lazy:?}");
+        assert!(
+            debug_before.contains("platform-range-8.3.20-8.3.28"),
+            "{debug_before}"
+        );
+        let cloned_before = lazy.clone();
+        let selector = ProfileSelector::new().platform("8.3.27");
+        let resolved = lazy.resolve(&selector).unwrap();
+        assert_eq!(resolved.id, "platform-8.3.23+platform-8.3.27-overlay");
+        let cloned_after = lazy.clone();
+        let debug_after = format!("{cloned_after:?}");
+        assert!(
+            debug_after.contains("platform-range-8.3.20-8.3.28"),
+            "{debug_after}"
+        );
+        assert_eq!(cloned_before.resolve(&selector).unwrap(), resolved);
+        assert_eq!(cloned_after.resolve(&selector).unwrap(), resolved);
     }
 }

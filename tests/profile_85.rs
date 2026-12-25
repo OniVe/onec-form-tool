@@ -269,7 +269,7 @@ fn only_85_bundle_compilation_is_deterministic_and_covers_catalog() {
 
     let bundle = CompiledBundle::load_file(release("platform-8.5.4.v8fb")).unwrap();
     assert_eq!(bundle.platform_range(), ">=8.5.4,<8.6");
-    assert_eq!(bundle.profiles().len(), 1);
+    assert_eq!(bundle.profiles().unwrap().len(), 1);
     assert_eq!(bundle.overlay_count(), 0);
     for platform in ["8.5.4", "8.5.4.2071", "8.5.4.2072"] {
         let p = bundle
@@ -316,7 +316,7 @@ fn only_851_bundle_compilation_is_deterministic_and_covers_catalog() {
 
     let bundle = CompiledBundle::load_file(release("platform-8.5.1.v8fb")).unwrap();
     assert_eq!(bundle.platform_range(), ">=8.5.1,<8.5.4");
-    assert_eq!(bundle.profiles().len(), 1);
+    assert_eq!(bundle.profiles().unwrap().len(), 1);
     assert_eq!(bundle.overlay_count(), 0);
     for platform in ["8.5.1", "8.5.1.1664", "8.5.2", "8.5.3"] {
         let p = bundle

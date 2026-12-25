@@ -462,8 +462,9 @@ fn run_inspect_bundle(args: Map<String, Value>) -> Result<Value, String> {
     let path = PathBuf::from(trimmed);
     build_api::validate_bundle_extension(&path)?;
     let bundle = CompiledBundle::load_file(&path)?;
-    let profiles: Vec<Value> = bundle
-        .resolved_variants()
+    let resolved = bundle.resolved_variants()?;
+    let profiles: Vec<Value> = resolved
+        .iter()
         .map(|profile| ProfileSummary::from_profile(profile).to_json())
         .collect();
     Ok(json!({

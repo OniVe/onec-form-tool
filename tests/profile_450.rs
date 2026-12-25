@@ -149,7 +149,7 @@ fn range_bundle_resolves_8320_8323_8327_and_applies_overlay() {
     let bundle = CompiledBundle::load_file(release("platform-range-8.3.20-8.3.27.v8fb"))
         .expect("диапазонный .v8fb должен загружаться");
     assert_eq!(bundle.platform_range(), ">=8.3.20,<8.3.28");
-    assert_eq!(bundle.profiles().len(), 3);
+    assert_eq!(bundle.profiles().unwrap().len(), 3);
     assert_eq!(bundle.overlay_count(), 2);
 
     let p20 = bundle

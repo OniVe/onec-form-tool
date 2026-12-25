@@ -1176,7 +1176,7 @@ fn bundle_build_is_deterministic_atomic_and_cleans_temp_on_errors() {
         "фикстура должна совпадать со сборкой"
     );
     let loaded = onec_form_tool::bundle::CompiledBundle::load_file(&out_a).unwrap();
-    assert_eq!(loaded.profiles().len(), 1);
+    assert_eq!(loaded.profiles().unwrap().len(), 1);
 
     // Ошибка не портит существующий выход и не оставляет временных файлов.
     let existing = dir.join("existing.v8fb");
