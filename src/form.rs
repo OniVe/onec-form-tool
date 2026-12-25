@@ -27,6 +27,16 @@ const GROUP_DOC_GUID: &str = "e2e2f2e9-e309-4212-9c70-3ab32dd93b4d";
 const GROUP_PRESENTATION_GUID: &str = "87024738-fc2a-4436-ada1-df79d395c424";
 const PERIOD_TYPE_GUID: &str = "2fdc88ec-7c9b-43cd-8ba5-873f043bdd88";
 
+/// Спец-случай раскладки 4/59 (8.5.x): `PictureField.TextColor`/`PictureColor`
+/// меняют два вложенных слота шаблонного списка raw39 (индексы
+/// `RAW39_COLOR_SLOT_A` и `RAW39_COLOR_SLOT_B`), а oracle-схема хранит только
+/// общий путь `[RAW39_ROOT]`. Шаблонный список raw39 имеет длину
+/// `RAW39_TEMPLATE_LEN`; для другого корня/длины спец-случай не применяется.
+const RAW39_ROOT: usize = 39;
+const RAW39_TEMPLATE_LEN: usize = 26;
+const RAW39_COLOR_SLOT_A: usize = 10;
+const RAW39_COLOR_SLOT_B: usize = 25;
+
 pub struct FormDescriptor {
     pub uuid: String,
     pub name: String,
@@ -1539,29 +1549,24 @@ impl<'a> Builder<'a> {
             "color" => {
                 let value = self.encode_color(el, ctx, name)?;
                 if self.layout_codec == FormLayoutCodec::V4_59
+                    && ctx == "PictureField"
                     && op.paths.len() == 1
                     && op.paths[0].len() == 1
+                    && op.paths[0][0] == RAW39_ROOT
                 {
-                    let root = op.paths[0][0];
-                    let is_raw39 = body
-                        .get(root)
+                    let raw39 = body
+                        .get(RAW39_ROOT)
                         .and_then(Node::as_list)
-                        .is_some_and(|list| list.len() > 25);
-                    if is_raw39 {
+                        .map(|list| list.to_vec());
+                    if let Some(mut updated) = raw39.filter(|l| l.len() == RAW39_TEMPLATE_LEN) {
                         // В 4/59 (8.5.x) PictureField.TextColor/PictureColor
-                        // меняют два вложенных слота raw39 (10 и 25), а
-                        // oracle-схема хранит только общий путь [39].
-                        let raw39 = body[root].as_list().unwrap().to_vec();
-                        if raw39.len() <= 25 {
-                            return Err(format!(
-                                "форма {}: {ctx}.{name}: raw39 вне шаблона",
-                                self.desc.name
-                            ));
-                        }
-                        let mut updated = raw39;
-                        updated[10] = value.clone();
-                        updated[25] = value.clone();
-                        body[root] = Node::List(updated);
+                        // меняют два вложенных слота raw39 (индексы
+                        // RAW39_COLOR_SLOT_A/B), а oracle-схема хранит только
+                        // общий путь [RAW39_ROOT]. Шаблонный список raw39
+                        // имеет длину RAW39_TEMPLATE_LEN.
+                        updated[RAW39_COLOR_SLOT_A] = value.clone();
+                        updated[RAW39_COLOR_SLOT_B] = value.clone();
+                        body[RAW39_ROOT] = Node::List(updated);
                         return Ok(());
                     }
                 }
@@ -4870,8 +4875,8 @@ impl<'a> Builder<'a> {
             && matches!(tag, "RowActionsPanel" | "SelectedItemsActionsPanel")
         {
             return Err(format!(
-                "форма {}: явный элемент '{tag}' не поддержан платформой 8.5.4 (XML-загрузчик молча отбрасывает панели; fail-closed)",
-                self.desc.name
+                "форма {}: явный элемент '{tag}' не поддержан платформой {} (профиль '{}'; XML-загрузчик молча отбрасывает панели; fail-closed)",
+                self.desc.name, self.profile.platform, self.profile.id
             ));
         }
         let hard = match tag {

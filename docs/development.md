@@ -71,8 +71,10 @@ Manifest v2 (`version u16 = 2`) содержит `bundle_id`, `platform_range`,
 в конце SHA-256 тела manifest. Manifest v1 (`version u16 = 1`) — те же поля
 без `encoding`/`raw_len`, все секции raw (`raw_len = len`). Версия manifest
 должна совпадать с версией заголовка. При разборе manifest отвергаются:
-неизвестная версия, неизвестный `encoding`, `encoding=0` при `raw_len != len`
-и `raw_len > 64 MiB` на секцию (`MAX_SECTION_RAW_LEN`, защита от zip-bomb).
+неизвестная версия, неизвестный `encoding`, `encoding=0` при `raw_len != len`,
+`raw_len > 64 MiB` на секцию (`MAX_SECTION_RAW_LEN`) и суммарный `raw_len`
+всех секций manifest > 64 MiB (`MAX_TOTAL_RAW_LEN`, агрегатная защита от
+zip-bomb: 10 секций по 64 MiB дали бы пик ~640 MiB).
 В manifest v2 владелец `owner = ""` (пустая строка) зарезервирован под
 shared-секции (id профилей и overlay непустые); в v1 пустой `owner`
 запрещён. Shared-секция валидируется fail-closed: имя только из
@@ -88,14 +90,17 @@ Payload v2 — предразобранные секции `templates`, `item_me
 `DeflateEncoder` (`flate2`, `Compression::best()`, детерминированно). Если
 сжатая длина `>=` исходной, секция хранится raw (`encoding=0`, `raw_len=len`).
 Декодирование секции при `resolve`/`validate_all`: `encoding=1` —
-`DeflateDecoder` + `take(raw_len + 1)` с проверкой ровно `raw_len` байт
-(иначе ошибка fail-closed); `encoding=0` — `raw_len == len`. Ленивость:
+`DeflateDecoder` + `take(raw_len + 1)` с проверкой ровно `raw_len` байт и
+полного потребления stored-потока (`total_in() == len`, иначе ошибка
+«лишние байты после конца deflate-потока»; любое расхождение — ошибка
+fail-closed); `encoding=0` — `raw_len == len`. Ленивость:
 `raw_payload` хранит сохранённые (сжатые) байты; `from_bytes_lazy`/
 `load_file_lazy` проверяют заголовок, manifest, SHA-256 и границы секций без
 распаковки, а `resolve` распаковывает только секции выбранного варианта
 (база или активные overlay-секции), включая только реально нужные
 shared-секции; строгие `from_bytes`/`load_file`/`validate_all` распаковывают и
-проверяют все профили и overlay-варианты. Effective-секции варианта
+проверяют все профили и overlay-варианты, а также все секции manifest
+(включая shared и перекрытые/неиспользуемые owner-секции). Effective-секции варианта
 разрешаются в порядке shared (по имени) → owner-specific секции базы
 (перекрывают shared) → активные overlay-секции (перекрывают всё); если для
 обязательной секции нет ни owner-specific, ни shared — ошибка «у профиля
@@ -128,8 +133,12 @@ mtime + SHA-256 первых 4 КиБ): при замене файла (в т.ч
   `8.3.23` ↔ `80323`, `8.3.27` ↔ `80327`, `8.5.1` ↔ `80501`,
   `8.5.4` ↔ `80504`), версии контейнера `216/0`,
   `platform_version_patch`, `xml_schema`, диапазона и каноничность метаданных
-  (без пробелов и ведущих нулей). Раскладки `5/*` и любые рассогласования
-  отвергаются.
+  (без пробелов и ведущих нулей). Пара `platform` ↔ `xml_schema` для
+  известных платформ фиксирована: `8.3.20`→`2.13`, `8.3.21`→`2.14`,
+  `8.3.22`→`2.15`, `8.3.23`→`2.16`, `8.3.27`→`2.20`, `8.5.1`→`2.21`,
+  `8.5.4`→`2.22` (проверяется в manifest профиля/overlay и в
+  `PlatformProfile::validate`; для неизвестных кодов — любая каноническая
+  схема). Раскладки `5/*` и любые рассогласования отвергаются.
 - `PlatformProfile::validate` проверяет шаблоны формы: наличие
   `FormHead`/`FormTail`, `FormHead[0]` = 49/50/59 и длину `FormTail` 23/24/36.
   Заголовок формы v14 для 8.5.1–8.5.3 (4/59, код `80501..80503`), v15 для
@@ -164,7 +173,8 @@ mtime + SHA-256 первых 4 КиБ): при замене файла (в т.ч
   перекрытий и дыр; дубликаты ключей отвергаются; глубина AST ≤ 512;
   непроверенный count не преаллоцируется (fallible `try_reserve`,
   ограниченный `MAX_PREALLOC`); для v2 проверяются `encoding`/`raw_len` и
-  лимит `MAX_SECTION_RAW_LEN`; shared-секции валидируются по тем же правилам
+  лимит `MAX_SECTION_RAW_LEN` с агрегатным `MAX_TOTAL_RAW_LEN` на manifest;
+  shared-секции валидируются по тем же правилам
   (`owner=""`, известное имя, уникальность, покрытие payload, v1 — отказ).
   `CompiledBundle::to_bytes` сохраняет manifest, overlays и payload побайтно
   (v2 — в v2, загруженный v1 — в v1), включая shared-записи.

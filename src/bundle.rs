@@ -44,6 +44,9 @@ pub const MANIFEST_VERSION_V1: u16 = 1;
 pub const HEADER_LEN: usize = 4 + 2 + 4 + 4 + 32;
 /// Предел распакованного размера одной секции (защита от zip-bomb).
 pub const MAX_SECTION_RAW_LEN: usize = 64 * 1024 * 1024;
+/// Агрегатный предел суммы `raw_len` всех секций manifest (защита от
+/// zip-bomb: 10 секций по 64 MiB дают пик ~640 MiB из файла ~0.65 МБ).
+pub const MAX_TOTAL_RAW_LEN: usize = 64 * 1024 * 1024;
 const SECTION_ENCODING_RAW: u8 = 0;
 const SECTION_ENCODING_DEFLATE: u8 = 1;
 const MAX_NODE_DEPTH: usize = 512;
@@ -604,6 +607,35 @@ fn validate_xml_schema(xml: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Ожидаемая XML-схема для известного кода версии платформы (таблица
+/// поддерживаемых пар platform <-> xml_schema). Для неизвестных кодов
+/// конкретная пара не задана — принимается любая каноническая схема.
+fn expected_xml_schema_for_platform_code(code: &str) -> Option<&'static str> {
+    match code {
+        "80320" => Some("2.13"),
+        "80321" => Some("2.14"),
+        "80322" => Some("2.15"),
+        "80323" => Some("2.16"),
+        "80327" => Some("2.20"),
+        "80501" => Some("2.21"),
+        "80504" => Some("2.22"),
+        _ => None,
+    }
+}
+
+/// Fail-closed проверка пары platform <-> xml_schema для известных платформ.
+fn validate_platform_xml_pair(platform: &str, xml_schema: &str, what: &str) -> Result<(), String> {
+    let code = platform_version_code(platform)?;
+    if let Some(expected) = expected_xml_schema_for_platform_code(&code)
+        && xml_schema != expected
+    {
+        return Err(format!(
+            "V8FB: {what}: рассогласование platform '{platform}' и xml_schema '{xml_schema}' (ожидалось '{expected}')"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_compat(compat: &[String], what: &str) -> Result<(), String> {
     if compat.is_empty() {
         return Err(format!(
@@ -732,6 +764,11 @@ impl PlatformProfile {
             ));
         }
         validate_xml_schema(&self.xml_schema)?;
+        validate_platform_xml_pair(
+            &self.platform,
+            &self.xml_schema,
+            &format!("профиль '{}'", self.id),
+        )?;
         validate_compat(&self.compat, &format!("профиль '{}'", self.id))?;
         validate_platform_range(
             &self.platform_range,
@@ -1635,7 +1672,8 @@ impl CompiledBundle {
     }
 
     /// Полная проверка lazy-бандла: декодирует и валидирует все базовые
-    /// профили и все overlay-варианты (ошибки кэшируются в слотах).
+    /// профили и все overlay-варианты, а также все секции manifest, включая
+    /// shared и неиспользуемые/перекрытые секции (ошибки кэшируются в слотах).
     pub fn validate_all(&self) -> Result<(), String> {
         for idx in 0..self.manifest_profiles.len() {
             self.base_profile(idx)?;
@@ -1643,6 +1681,9 @@ impl CompiledBundle {
             for mask in 1..variants {
                 self.variant_profile(idx, mask as u32)?;
             }
+        }
+        for section in &self.manifest_sections {
+            self.decode_section_slice(section)?;
         }
         Ok(())
     }
@@ -2846,6 +2887,7 @@ fn validate_manifest_profile_meta(
     let _ = platform_version_code(&p.platform)?;
     let _ = parse_form_format(&p.format)?;
     validate_xml_schema(&p.xml_schema)?;
+    validate_platform_xml_pair(&p.platform, &p.xml_schema, &format!("профиль '{}'", p.id))?;
     validate_compat(&p.compat, &format!("профиль '{}'", p.id))?;
     let range = validate_platform_range(
         &p.platform_range,
@@ -2897,6 +2939,8 @@ fn validate_overlay_meta(
             o.xml_schema, target.id, target.xml_schema
         ));
     }
+    validate_xml_schema(&o.xml_schema)?;
+    validate_platform_xml_pair(&o.platform, &o.xml_schema, &what)?;
     validate_compat(&o.compat, &what)?;
     for item in &o.compat {
         if item == "*" && !target.compat.iter().any(|c| c == "*") {
@@ -3133,6 +3177,15 @@ fn decode_section_payload<'a>(
                     out.len()
                 ));
             }
+            let consumed = dec.into_inner().total_in();
+            if consumed != stored.len() as u64 {
+                return Err(format!(
+                    "V8FB: секция {}:{}: лишние байты после конца deflate-потока (потреблено {consumed} из {})",
+                    section.owner,
+                    section.name,
+                    stored.len()
+                ));
+            }
             Ok(Cow::Owned(out))
         }
         other => Err(format!(
@@ -3231,6 +3284,7 @@ fn decode_manifest(body: &[u8], format_version: u16) -> Result<Manifest, String>
     let section_count = r.count("manifest sections count")?;
     let mut sections =
         vec_with_bounded_capacity(section_count, r.remaining(), 48, "manifest sections count")?;
+    let mut total_raw_len: u64 = 0;
     for _ in 0..section_count {
         let owner = r.string("section owner")?;
         let name = r.string("section name")?;
@@ -3266,6 +3320,14 @@ fn decode_manifest(body: &[u8], format_version: u16) -> Result<Manifest, String>
         } else {
             (SECTION_ENCODING_RAW, len)
         };
+        total_raw_len = total_raw_len
+            .checked_add(u64::from(raw_len))
+            .ok_or("V8FB: переполнение суммарного raw_len секций manifest")?;
+        if total_raw_len > MAX_TOTAL_RAW_LEN as u64 {
+            return Err(format!(
+                "V8FB: суммарный raw_len секций manifest {total_raw_len} превышает лимит {MAX_TOTAL_RAW_LEN} (защита от zip-bomb)"
+            ));
+        }
         let section = ManifestSection {
             owner,
             name,
@@ -7729,5 +7791,236 @@ mod tests {
             err.contains("размер файла") || err.contains("V8FB"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rejects_trailing_garbage_after_deflate_stream() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+        let mut stored = stored_sections(original.clone());
+        {
+            let (_, bytes, encoding, _) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            assert_eq!(*encoding, SECTION_ENCODING_DEFLATE);
+            bytes.push(0xff);
+            bytes.push(0xff);
+        }
+        let bytes = bundle_from_stored_sections(&profile, stored);
+        let lazy = CompiledBundle::from_bytes_lazy(&bytes).unwrap();
+        let err = lazy.resolve_default().unwrap_err();
+        assert!(
+            err.contains("лишние байты") && err.contains("deflate"),
+            "{err}"
+        );
+        let err = lazy.validate_all().unwrap_err();
+        assert!(
+            err.contains("лишние байты") && err.contains("deflate"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(
+            err.contains("лишние байты") && err.contains("deflate"),
+            "{err}"
+        );
+
+        // Контроль: исходный deflate без хвоста проходит lazy и strict.
+        let ok = bundle_from_stored_sections(&profile, stored_sections(original));
+        let lazy_ok = CompiledBundle::from_bytes_lazy(&ok).unwrap();
+        assert_eq!(lazy_ok.validate_all().unwrap(), ());
+        assert!(CompiledBundle::from_bytes(&ok).is_ok());
+    }
+
+    #[test]
+    fn strict_rejects_corrupt_shared_section_overridden_by_owner() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+        let oracle_data = original
+            .iter()
+            .find(|(name, _)| *name == SECTION_ORACLE_PROPS)
+            .map(|(_, data)| data.clone())
+            .unwrap();
+        let build = |corrupt: bool| -> Vec<u8> {
+            let mut payload = Vec::new();
+            let mut sections = Vec::new();
+            for (name, stored, encoding, raw_len) in stored_sections(original.clone()) {
+                push_stored_section(
+                    &mut payload,
+                    &mut sections,
+                    &profile.id,
+                    name,
+                    &stored,
+                    encoding,
+                    raw_len,
+                );
+            }
+            let (mut stored, encoding, raw_len) = encode_section_payload(&oracle_data).unwrap();
+            assert_eq!(encoding, SECTION_ENCODING_DEFLATE);
+            if corrupt {
+                stored[0] ^= 0xff;
+            }
+            push_stored_section(
+                &mut payload,
+                &mut sections,
+                SHARED_OWNER,
+                SECTION_ORACLE_PROPS,
+                &stored,
+                encoding,
+                raw_len,
+            );
+            let manifest = Manifest {
+                bundle_id: "shared-overridden".into(),
+                platform_range: profile.platform_range.clone(),
+                profiles: vec![manifest_profile(&profile)],
+                overlays: Vec::new(),
+                sections,
+            };
+            assemble_bundle(&manifest, &payload).unwrap()
+        };
+
+        // Контроль: валидная перекрытая shared-секция — strict OK.
+        let valid = build(false);
+        let strict_ok = CompiledBundle::from_bytes(&valid).unwrap();
+        assert_eq!(
+            strict_ok.resolve_default().unwrap().oracle_props,
+            profile.oracle_props
+        );
+
+        // Битый deflate в shared, перекрытой owner: lazy/resolve OK
+        // (секция не используется), strict/validate_all/to_bytes — ошибка.
+        let corrupt = build(true);
+        let lazy = CompiledBundle::from_bytes_lazy(&corrupt).unwrap();
+        let resolved = lazy.resolve_default().unwrap();
+        assert_eq!(resolved.oracle_props, profile.oracle_props);
+        assert_eq!(resolved.events, profile.events);
+        let err = lazy.validate_all().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = lazy.to_bytes().unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&corrupt).unwrap_err();
+        assert!(
+            err.contains("deflate") || err.contains("распаковано"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn validates_platform_xml_schema_pairing() {
+        // 8.3.20 + 2.22: несовместимая пара отвергается при загрузке manifest.
+        let bytes = fixture_bytes();
+        let (_, mut manifest) = manifest_from_bytes(&bytes);
+        manifest.profiles[0].xml_schema = "2.22".into();
+        let bad = assemble_bundle(&manifest, payload_of(&bytes)).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&bad).unwrap_err();
+        assert!(
+            err.contains("xml_schema") && err.contains("2.22") && err.contains("2.13"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bad).unwrap_err();
+        assert!(err.contains("xml_schema") && err.contains("2.22"), "{err}");
+
+        // 8.5.1 + 2.13: несовместимая пара отвергается при загрузке manifest.
+        let bytes_851 = std::fs::read(repo_path("profiles/platform-8.5.1.v8fb")).unwrap();
+        let (_, mut manifest_851) = manifest_from_bytes(&bytes_851);
+        manifest_851.profiles[0].xml_schema = "2.13".into();
+        let bad_851 = assemble_bundle(&manifest_851, payload_of(&bytes_851)).unwrap();
+        let err = CompiledBundle::from_bytes_lazy(&bad_851).unwrap_err();
+        assert!(
+            err.contains("xml_schema") && err.contains("2.13") && err.contains("2.21"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bad_851).unwrap_err();
+        assert!(err.contains("xml_schema") && err.contains("2.13"), "{err}");
+
+        // PlatformProfile::validate проверяет ту же пару.
+        let bundle_851 =
+            CompiledBundle::load_file(repo_path("profiles/platform-8.5.1.v8fb")).unwrap();
+        let profile_851 = bundle_851.profiles().unwrap()[0].clone();
+        assert!(profile_851.validate().is_ok());
+        let mut bad_profile = profile_851.clone();
+        bad_profile.xml_schema = "2.13".into();
+        let err = bad_profile.validate().unwrap_err();
+        assert!(
+            err.contains("xml_schema") && err.contains("2.13") && err.contains("2.21"),
+            "{err}"
+        );
+        let mut base20 = fixture_profile();
+        base20.xml_schema = "2.22".into();
+        let err = base20.validate().unwrap_err();
+        assert!(
+            err.contains("xml_schema") && err.contains("2.22") && err.contains("2.13"),
+            "{err}"
+        );
+
+        // Корректные пары и overlay-пары 8.3.22/2.15, 8.3.27/2.20 проходят.
+        for (rel, platform, xml) in [
+            ("profiles/platform-8.5.1.v8fb", "8.5.1", "2.21"),
+            ("profiles/platform-8.5.4.v8fb", "8.5.4", "2.22"),
+            (
+                "profiles/platform-range-8.3.20-8.3.27.v8fb",
+                "8.3.20",
+                "2.13",
+            ),
+            (
+                "profiles/platform-range-8.3.20-8.3.27.v8fb",
+                "8.3.22",
+                "2.15",
+            ),
+            (
+                "profiles/platform-range-8.3.20-8.3.27.v8fb",
+                "8.3.27",
+                "2.20",
+            ),
+        ] {
+            let bytes = std::fs::read(repo_path(rel)).unwrap();
+            let bundle = CompiledBundle::from_bytes(&bytes).unwrap();
+            let resolved = bundle
+                .resolve(&ProfileSelector::new().platform(platform).xml_schema(xml))
+                .unwrap();
+            assert_eq!(resolved.xml_schema, xml, "{rel} @ {platform}");
+        }
+    }
+
+    #[test]
+    fn rejects_total_raw_len_over_aggregate_limit() {
+        let profile = fixture_profile();
+        let original = encode_profile_sections(&profile).unwrap();
+        // Одна deflate-секция ровно на per-section лимите, остальные секции
+        // дают превышение агрегатного лимита.
+        let mut stored = stored_sections(original);
+        {
+            let (_, _, encoding, raw_len) = section_mut(&mut stored, SECTION_ORACLE_PROPS);
+            assert_eq!(*encoding, SECTION_ENCODING_DEFLATE);
+            *raw_len = MAX_SECTION_RAW_LEN as u32;
+        }
+        let bytes = bundle_from_stored_sections(&profile, stored);
+        let err = CompiledBundle::from_bytes_lazy(&bytes).unwrap_err();
+        assert!(
+            err.contains("суммарный raw_len") && err.contains("zip-bomb"),
+            "{err}"
+        );
+        let err = CompiledBundle::from_bytes(&bytes).unwrap_err();
+        assert!(
+            err.contains("суммарный raw_len") && err.contains("zip-bomb"),
+            "{err}"
+        );
+
+        // Контроль: сумма raw_len в пределах лимита (исходный бандл) грузится.
+        let ok = bundle_from_stored_sections(
+            &profile,
+            stored_sections(encode_profile_sections(&profile).unwrap()),
+        );
+        assert!(CompiledBundle::from_bytes(&ok).is_ok());
+        let total: u64 = manifest_from_bytes(&ok)
+            .1
+            .sections
+            .iter()
+            .map(|s| u64::from(s.raw_len))
+            .sum();
+        assert!(total <= MAX_TOTAL_RAW_LEN as u64);
     }
 }

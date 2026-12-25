@@ -604,6 +604,11 @@ fn profile_851_rejects_representable_document_field_and_supports_4_59_features()
                 || err.contains("не поддержан платформой")),
         "{err}"
     );
+    // F6: текст ошибки для 8.5.1 не должен ссылаться на платформу 8.5.4.
+    assert!(
+        err.contains("8.5.1") && !err.contains("8.5.4"),
+        "ошибка должна указывать профиль 8.5.1: {err}"
+    );
     // 2.21 принимается, 2.22 отвергается как более новая.
     build_min(p851, &minimal_xml("2.21", field, "")).expect("2.21 -> 8.5.1");
     build_min(p851, &minimal_xml("2.13", field, "")).expect("2.13 -> 8.5.1");
@@ -1448,5 +1453,38 @@ fn new_85_features_build_and_old_profiles_reject_them() {
             err.contains(needle) && (err.contains("не поддержано") || err.contains("не поддержан")),
             "8.3.27 '{needle}': {err}"
         );
+    }
+}
+
+#[test]
+fn raw39_picture_field_color_updates_both_slots_in_4_59() {
+    let b = bundle();
+    let expected = Node::List(vec![
+        Node::atom("4"),
+        Node::atom("0"),
+        Node::List(vec![Node::atom("255")]),
+        Node::atom("0"),
+    ]);
+    for (platform, xml_ver, color_tag) in [
+        ("8.5.1", "2.21", "PictureColor"),
+        ("8.5.4", "2.22", "TextColor"),
+    ] {
+        let p = b
+            .resolve(&ProfileSelector::new().platform(platform))
+            .unwrap();
+        let tpl = p.templates["PictureField"].as_list().unwrap();
+        let tpl_raw39 = tpl[39].as_list().expect("шаблонный raw39 — список");
+        assert_eq!(tpl_raw39.len(), 26, "{platform}: длина raw39");
+        let child = format!(
+            r#"<PictureField name="P1" id="200"><DataPath>Данные</DataPath><{color_tag}>#FF0000</{color_tag}></PictureField>"#
+        );
+        let built = build_min(p, &minimal_xml(xml_ver, &child, "")).unwrap();
+        let body = single_item_body(&built.form0);
+        let raw39 = body[39].as_list().unwrap();
+        assert_eq!(raw39.len(), 26, "{platform}: длина raw39 в форме");
+        assert_eq!(raw39[10], expected, "{platform}: слот 10");
+        assert_eq!(raw39[25], expected, "{platform}: слот 25");
+        // Контроль: слоты шаблона не совпадают с записанным цветом.
+        assert_ne!(tpl_raw39[10], expected, "{platform}: шаблонный слот 10");
     }
 }
