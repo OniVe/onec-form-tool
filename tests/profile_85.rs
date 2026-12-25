@@ -239,12 +239,12 @@ fn range_85_compilation_is_deterministic_and_covers_catalog() {
     // Проверка SHA-256 фикстуры через public helper.
     assert_eq!(
         bundle::sha256_hex(&a),
-        "2014f1c4b98fb325409eeee8576a79e2f41fe5eada351dc7fd558c27f323869e"
+        "8b93f24f86a40b8736fb55e6cd319e29c0675e653c623487f620a85f02c2d5b3"
     );
-    // Старая 8.3-фикстура не меняется.
+    // 8.3-бандл детерминирован и совпадает с профильным файлом.
     assert_eq!(
         bundle::sha256_hex(&std::fs::read(release("platform-range-8.3.20-8.3.27.v8fb")).unwrap()),
-        "ad9251a4e5f1818aba519766181b7bf8c43394b19dd7d0a00ff2b744e8f96aaf"
+        "4ab62bbb0f513829d7be169f354f1f0459eadd5248ffe4ee03d02f62dbd9856b"
     );
 }
 
@@ -262,7 +262,7 @@ fn only_85_bundle_compilation_is_deterministic_and_covers_catalog() {
     );
     assert_eq!(
         bundle::sha256_hex(&a),
-        "10acfdc6a2798154f3fec4db086179925dfcb1d44d305dd84e1f16f0e6b05846"
+        "2bc77c73e1bc0a0d4aa8767a39f7453fdb95b4004a69b3836524a0f61b0be74c"
     );
     assert_eq!((cov.object_types, cov.properties), (69, 2939));
     assert_eq!(cov, cov2);
@@ -309,7 +309,7 @@ fn only_851_bundle_compilation_is_deterministic_and_covers_catalog() {
     );
     assert_eq!(
         bundle::sha256_hex(&a),
-        "634803d45972b91a58f65e2064b7cdb92e430caa9e08a4b22ea19d2526236e37"
+        "340bc609dce3b692fa868a515c3e28b503e661473ac90c1ba688f80fa9c2a3e9"
     );
     assert_eq!((cov.object_types, cov.properties), (68, 2859));
     assert_eq!(cov, cov2);

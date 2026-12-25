@@ -24,7 +24,8 @@ Apache-2.0 ([LICENSE-MIT](../LICENSE-MIT), [LICENSE-APACHE](../LICENSE-APACHE)).
 | `profiles/platform-range-8.3.20-8.3.27.v8fb` | 8.3.20.2257, 8.3.21.1895, 8.3.22.2557, 8.3.23, 8.3.27 | `data/*` и `tools/platform_logform_catalog*.json` | `bundle-build --range --data data --catalog tools/platform_logform_catalog.json --out profiles/platform-range-8.3.20-8.3.27.v8fb` | релизный 8.3-бандл (`>=8.3.20,<8.3.28`) |
 | `profiles/platform-8.5.1.v8fb` | 8.5.1.1664 | `data/*` и `tools/platform_logform_catalog_851.json` | `bundle-build --only-851 --data data --catalog tools/platform_logform_catalog.json --out profiles/platform-8.5.1.v8fb` | релизный 8.5.1-бандл (`>=8.5.1,<8.5.4`) |
 | `profiles/platform-8.5.4.v8fb` | 8.5.4.2072 | `data/*` и `tools/platform_logform_catalog_85.json` | `bundle-build --only-85 --data data --catalog tools/platform_logform_catalog.json --out profiles/platform-8.5.4.v8fb` | релизный 8.5.4-бандл (`>=8.5.4,<8.6`) |
-| `tests/fixtures/platform-8.3.20.v8fb` | 8.3.20.2257 | `data/*` и `tools/platform_logform_catalog.json` | `bundle-build --data data --catalog tools/platform_logform_catalog.json --out tests/fixtures/platform-8.3.20.v8fb` | test-only фикстура профиля 8.3.20 |
+| `tests/fixtures/platform-8.3.20.v8fb` | 8.3.20.2257 | `data/*` и `tools/platform_logform_catalog.json` | `bundle-build --data data --catalog tools/platform_logform_catalog.json --out tests/fixtures/platform-8.3.20.v8fb` | test-only фикстура профиля 8.3.20 (формат v2) |
+| `tests/fixtures/platform-8.3.20-v1.v8fb` | 8.3.20.2257 | прежняя сборка `.v8fb` v1 (до перехода на v2) | сохранена из прежней сборки | test-only фикстура совместимости чтения v1 |
 | `tests/fixtures/platform-range-8.3.20-8.5.v8fb` | 8.3.20.2257, 8.3.21.1895, 8.3.22.2557, 8.3.23, 8.3.27, 8.5.1.1664, 8.5.4.2072 | `data/*` и каталоги `platform_logform_catalog*.json` | `bundle-build --range-85 --data data --catalog tools/platform_logform_catalog.json --out tests/fixtures/platform-range-8.3.20-8.5.v8fb` | test-only combined-бандл (`>=8.3.20,<8.6`), в `bundles.json` не входит |
 | `tests/fixtures/*.epf`, `tests/fixtures/*.erf` (golden) | 8.3.20.2257, 8.3.21.1895, 8.3.22.2557, 8.3.23, 8.3.27, 8.5.1.1664, 8.5.4.2072 | пробные исходники `Oracle*.xml` собраны платформой 1С | сборка платформой (`/LoadExternalDataProcessorOrReportFromFiles`) | golden-сборки для структурного сравнения |
 
@@ -36,11 +37,19 @@ Apache-2.0 ([LICENSE-MIT](../LICENSE-MIT), [LICENSE-APACHE](../LICENSE-APACHE)).
 
 | Файл | Назначение | SHA-256 | Размер, байт |
 |---|---|---|---|
-| `profiles/platform-range-8.3.20-8.3.27.v8fb` | релизный 8.3-бандл | `ad9251a4e5f1818aba519766181b7bf8c43394b19dd7d0a00ff2b744e8f96aaf` | 1787926 |
-| `profiles/platform-8.5.1.v8fb` | релизный 8.5.1-бандл | `634803d45972b91a58f65e2064b7cdb92e430caa9e08a4b22ea19d2526236e37` | 483974 |
-| `profiles/platform-8.5.4.v8fb` | релизный 8.5.4-бандл | `10acfdc6a2798154f3fec4db086179925dfcb1d44d305dd84e1f16f0e6b05846` | 496585 |
-| `tests/fixtures/platform-8.3.20.v8fb` | test-only, 8.3.20 | `2ab9c97674e554f439fb0817555106716a41417f10828b426380992ce0313b5d` | 386495 |
-| `tests/fixtures/platform-range-8.3.20-8.5.v8fb` | test-only, combined | `2014f1c4b98fb325409eeee8576a79e2f41fe5eada351dc7fd558c27f323869e` | 2768225 |
+| `profiles/platform-range-8.3.20-8.3.27.v8fb` | релизный 8.3-бандл | `4ab62bbb0f513829d7be169f354f1f0459eadd5248ffe4ee03d02f62dbd9856b` | 174504 |
+| `profiles/platform-8.5.1.v8fb` | релизный 8.5.1-бандл | `340bc609dce3b692fa868a515c3e28b503e661473ac90c1ba688f80fa9c2a3e9` | 47225 |
+| `profiles/platform-8.5.4.v8fb` | релизный 8.5.4-бандл | `2bc77c73e1bc0a0d4aa8767a39f7453fdb95b4004a69b3836524a0f61b0be74c` | 47583 |
+| `tests/fixtures/platform-8.3.20.v8fb` | test-only, 8.3.20 | `c693dc22b923c2da543d49ef3258de730d0f5cd33f39299f27649679fb1debb0` | 42020 |
+| `tests/fixtures/platform-8.3.20-v1.v8fb` | test-only, 8.3.20, формат v1 | `2ab9c97674e554f439fb0817555106716a41417f10828b426380992ce0313b5d` | 386495 |
+| `tests/fixtures/platform-range-8.3.20-8.5.v8fb` | test-only, combined | `8b93f24f86a40b8736fb55e6cd319e29c0675e653c623487f620a85f02c2d5b3` | 269052 |
+
+Бандлы `profiles/*.v8fb` и `tests/fixtures/*.v8fb` (кроме
+`platform-8.3.20-v1.v8fb`) собраны в формате `.v8fb` v2 с per-section
+raw-deflate-сжатием секций (уровень `Compression::best()` flate2, детерминированно;
+несжимаемые секции хранятся raw). Загрузчик читает v1 и v2; `bundle-build`
+выпускает только v2. Сохранённый `platform-8.3.20-v1.v8fb` — прежний v1-бандл
+(386495 байт) для теста обратной совместимости чтения.
 
 Манифест `bundles.json` в корне содержит `sha256` и `size` релизных бандлов
 из `profiles/`. После пересборки бандлов обновите манифест и таблицу выше.

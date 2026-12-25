@@ -9,4 +9,7 @@
 [docs/provenance.md](../docs/provenance.md) и [NOTICE](../NOTICE); эти
 производные данные платформы 1С не покрываются MIT/Apache-лицензией проекта.
 Тестовые (test-only) фикстуры `platform-8.3.20.v8fb` и
-`platform-range-8.3.20-8.5.v8fb` остаются в `tests/fixtures/`.
+`platform-range-8.3.20-8.5.v8fb`, а также сохранённый для проверки
+совместимости v1-бандл `platform-8.3.20-v1.v8fb` остаются в `tests/fixtures/`.
+Релизные бандлы и новые фикстуры собраны в формате `.v8fb` v2 (per-section
+deflate); загрузчик читает v1 и v2.

@@ -3,20 +3,20 @@
   "bundles": [
     {
       "file": "platform-range-8.3.20-8.3.27.v8fb",
-      "sha256": "ad9251a4e5f1818aba519766181b7bf8c43394b19dd7d0a00ff2b744e8f96aaf",
-      "size": 1787926,
+      "sha256": "4ab62bbb0f513829d7be169f354f1f0459eadd5248ffe4ee03d02f62dbd9856b",
+      "size": 174504,
       "platform_range": ">=8.3.20,<8.3.28"
     },
     {
       "file": "platform-8.5.4.v8fb",
-      "sha256": "10acfdc6a2798154f3fec4db086179925dfcb1d44d305dd84e1f16f0e6b05846",
-      "size": 496585,
+      "sha256": "2bc77c73e1bc0a0d4aa8767a39f7453fdb95b4004a69b3836524a0f61b0be74c",
+      "size": 47583,
       "platform_range": ">=8.5.4,<8.6"
     },
     {
       "file": "platform-8.5.1.v8fb",
-      "sha256": "634803d45972b91a58f65e2064b7cdb92e430caa9e08a4b22ea19d2526236e37",
-      "size": 483974,
+      "sha256": "340bc609dce3b692fa868a515c3e28b503e661473ac90c1ba688f80fa9c2a3e9",
+      "size": 47225,
       "platform_range": ">=8.5.1,<8.5.4"
     }
   ]

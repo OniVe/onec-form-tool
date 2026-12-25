@@ -62,7 +62,7 @@
 - Исторические и merge-коммиты GitHub не переписывать.
 - Авто `--target` и ручной `--platform`/`--bundle`/env взаимоисключающи.
 - CLI/MCP, env, кэш, `.v8fb`, коды, лимиты — в `README.md`/`docs/development.md`.
-- `.v8fb` v1: magic `V8FB`.
+- `.v8fb` v2 (чтение также v1): magic `V8FB`.
 - Проверять manifest, SHA-256, границы, `platform_range`, `compat`, overlays.
 - Overlay: монотонность `oracle_props`/`events`.
 - Тесты без сети: локальный HTTP `127.0.0.1:0`, `file://`, каталог.

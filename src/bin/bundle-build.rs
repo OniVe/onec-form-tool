@@ -1,4 +1,4 @@
-//! Компилятор бинарного бандла платформы `.v8fb` v1 из `data/*`.
+//! Компилятор бинарного бандла платформы `.v8fb` v2 из `data/*`.
 //!
 //! Использование:
 //!   bundle-build [--data data] [--catalog tools/platform_logform_catalog.json]

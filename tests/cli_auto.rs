@@ -271,17 +271,17 @@ fn bundles_json_matches_fixtures_and_selects_by_target() {
     assert_eq!(manifest.version, 1);
     assert_eq!(manifest.bundles.len(), 3);
     assert!(
-        manifest.bundles[0].sha256.starts_with("ad9251a4"),
+        manifest.bundles[0].sha256.starts_with("4ab62bbb"),
         "{}",
         manifest.bundles[0].sha256
     );
     assert!(
-        manifest.bundles[1].sha256.starts_with("10acfdc6"),
+        manifest.bundles[1].sha256.starts_with("2bc77c73"),
         "{}",
         manifest.bundles[1].sha256
     );
     assert!(
-        manifest.bundles[2].sha256.starts_with("634803d4"),
+        manifest.bundles[2].sha256.starts_with("340bc609"),
         "{}",
         manifest.bundles[2].sha256
     );
@@ -1740,8 +1740,8 @@ fn auto_stale_cache_manifest_is_refetched_when_cached_bundle_missing_or_corrupt(
         let old_sha = sha_of_bundle(b8328);
         assert!(manifest.contains(&old_sha));
         manifest = manifest.replace(&old_sha, &new_sha);
-        assert!(manifest.contains("\"size\": 1787926"));
-        manifest = manifest.replace("\"size\": 1787926", &format!("\"size\": {new_size}"));
+        assert!(manifest.contains("\"size\": 174504"));
+        manifest = manifest.replace("\"size\": 174504", &format!("\"size\": {new_size}"));
         std::fs::write(publish.join(MANIFEST_FILE), manifest).unwrap();
         let out2 = case.join("out2.epf");
         let result = tool(
