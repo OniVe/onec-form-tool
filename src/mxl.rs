@@ -15,6 +15,12 @@ use crate::xml::{self, XNode};
 const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
 const MXL_VERSION_11: u16 = 11;
 const MXL_VERSION_12: u16 = 12;
+/// Предел абсолютного индекса строки (`rowsItem.index`/`indexTo`).
+const MAX_MXL_ROW_INDEX: usize = 1_000_000;
+/// Предел суммарного числа строк после разворачивания диапазонов `index..=indexTo`.
+const MAX_MXL_ROWS: usize = 65_536;
+/// Верхняя граница размера шрифта (пункты); нижняя — строго больше нуля.
+const MAX_FONT_HEIGHT: f64 = 4096.0;
 
 #[derive(Clone, Copy)]
 struct MxlCodec {
@@ -209,20 +215,40 @@ fn parse_document(root: &XNode, doc: &mut Doc) -> Result<(), String> {
     let mut seen_template_mode = false;
     let mut seen_default_format = false;
     let mut seen_height = false;
+    let mut seen_language_settings = false;
     for ch in &root.children {
         match ch.local.as_str() {
-            "languageSettings" => parse_language_settings(ch, doc)?,
+            "languageSettings" => {
+                if seen_language_settings {
+                    return Err(
+                        "макет SpreadsheetDocument: <languageSettings> указан дважды".into(),
+                    );
+                }
+                seen_language_settings = true;
+                parse_language_settings(ch, doc)?;
+            }
             "columns" => doc.column_sets.push(parse_columns(ch)?),
             "rowsItem" => doc.rows.push(parse_row_item(ch)?),
             "templateMode" => {
+                if seen_template_mode {
+                    return Err("макет SpreadsheetDocument: <templateMode> указан дважды".into());
+                }
                 doc.template_mode = parse_bool(&text(ch), "templateMode")?;
                 seen_template_mode = true;
             }
             "defaultFormatIndex" => {
+                if seen_default_format {
+                    return Err(
+                        "макет SpreadsheetDocument: <defaultFormatIndex> указан дважды".into(),
+                    );
+                }
                 doc.default_format_index = parse_usize(&text(ch), "defaultFormatIndex")?;
                 seen_default_format = true;
             }
             "height" => {
+                if seen_height {
+                    return Err("макет SpreadsheetDocument: <height> указан дважды".into());
+                }
                 doc.height = parse_usize(&text(ch), "height")?;
                 seen_height = true;
             }
@@ -241,7 +267,6 @@ fn parse_document(root: &XNode, doc: &mut Doc) -> Result<(), String> {
             }
         }
     }
-    let _ = (seen_template_mode, seen_default_format, seen_height);
     Ok(())
 }
 
@@ -338,11 +363,36 @@ fn parse_row_item(el: &XNode) -> Result<Row, String> {
         .child("index")
         .ok_or_else(|| "rowsItem: нет index".to_string())
         .and_then(|n| parse_usize(&text(n), "rowsItem.index"))?;
+    if index > MAX_MXL_ROW_INDEX {
+        return Err(format!(
+            "rowsItem.index {index} превышает предел {MAX_MXL_ROW_INDEX} (fail-closed)"
+        ));
+    }
     row.index = index;
+    let mut seen_index = false;
     for ch in &el.children {
         match ch.local.as_str() {
-            "index" => {}
-            "indexTo" => row.index_to = Some(parse_usize(&text(ch), "rowsItem.indexTo")?),
+            "index" => {
+                if seen_index {
+                    return Err("rowsItem.index указан дважды".into());
+                }
+                seen_index = true;
+            }
+            "indexTo" => {
+                if row.index_to.is_some() {
+                    return Err("rowsItem.indexTo указан дважды".into());
+                }
+                let to = parse_usize(&text(ch), "rowsItem.indexTo")?;
+                if to < row.index {
+                    return Err(format!("rowsItem.indexTo {to} меньше index {}", row.index));
+                }
+                if to > MAX_MXL_ROW_INDEX {
+                    return Err(format!(
+                        "rowsItem.indexTo {to} превышает предел {MAX_MXL_ROW_INDEX} (fail-closed)"
+                    ));
+                }
+                row.index_to = Some(to);
+            }
             "row" => parse_row(ch, &mut row)?,
             other => {
                 return Err(format!(
@@ -419,18 +469,32 @@ fn parse_typed(el: &XNode, what: &str) -> Result<CellValue, String> {
         "xs:string" => Ok(CellValue::Typed("S".into(), raw)),
         "xs:decimal" => {
             let t = raw.trim();
+            if t.is_empty() {
+                return Err(format!("{what}: пустое значение xs:decimal"));
+            }
             if let Ok(i) = t.parse::<i64>() {
                 Ok(CellValue::Typed("N".into(), i.to_string()))
             } else if let Ok(f) = t.parse::<f64>() {
+                if !f.is_finite() {
+                    return Err(format!(
+                        "{what}: xs:decimal '{raw}' не число (не конечное значение)"
+                    ));
+                }
                 Ok(CellValue::Typed("N".into(), f.to_string()))
             } else {
-                Ok(CellValue::Typed("S".into(), raw))
+                Err(format!("{what}: xs:decimal '{raw}' не число (fail-closed)"))
             }
         }
-        "xs:boolean" => Ok(CellValue::Typed(
-            "B".into(),
-            if raw.trim() == "true" { "1" } else { "0" }.into(),
-        )),
+        "xs:boolean" => {
+            let v = raw.trim();
+            match v {
+                "true" => Ok(CellValue::Typed("B".into(), "1".into())),
+                "false" => Ok(CellValue::Typed("B".into(), "0".into())),
+                other => Err(format!(
+                    "{what}: xs:boolean '{other}' не true/false (fail-closed)"
+                )),
+            }
+        }
         "xs:dateTime" => {
             let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
             if digits.len() != 14 {
@@ -548,11 +612,15 @@ fn parse_font(el: &XNode) -> Result<FontDef, String> {
     };
     if kind == "Absolute" {
         let face = el.attr("faceName").unwrap_or("Arial").to_string();
-        let height: f64 = el
-            .attr("height")
-            .unwrap_or("10")
+        let height_raw = el.attr("height").unwrap_or("10");
+        let height: f64 = height_raw
             .parse()
             .map_err(|_| "font.height: не число".to_string())?;
+        if !height.is_finite() || height <= 0.0 || height > MAX_FONT_HEIGHT {
+            return Err(format!(
+                "font.height: '{height_raw}' вне допустимого диапазона (0 < height <= {MAX_FONT_HEIGHT})"
+            ));
+        }
         let scale = match el.attr("scale") {
             Some(s) => parse_int(s, "font.scale")?,
             None => 100,
@@ -676,8 +744,8 @@ fn color_add(colors: &mut Vec<String>, c: &str) -> Result<usize, String> {
 
 fn color_to_node(c: &str) -> Result<Node, String> {
     if let Some(hex) = c.strip_prefix('#') {
-        if hex.len() != 6 {
-            return Err(format!("цвет '{c}' не поддержан"));
+        if hex.len() != 6 || !hex.is_ascii() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("цвет '{c}' не поддержан (ожидалось #RRGGBB)"));
         }
         let r = u32::from_str_radix(&hex[0..2], 16).map_err(|_| format!("цвет '{c}'"))?;
         let g = u32::from_str_radix(&hex[2..4], 16).map_err(|_| format!("цвет '{c}'"))?;
@@ -785,7 +853,15 @@ fn format_to_node(fmt: &FormatDef, colors: &mut Vec<String>) -> Result<Node, Str
                 "Template" => "2".into(),
                 other => return Err(format!("format.{tag}: '{other}' не поддержан")),
             },
-            "protection" => (if raw == "true" { "0" } else { "1" }).into(),
+            "protection" => match raw {
+                "true" => "0".into(),
+                "false" => "1".into(),
+                other => {
+                    return Err(format!(
+                        "format.protection: '{other}' не поддержан (ожидалось true/false)"
+                    ));
+                }
+            },
             "bySelectedColumns" | "markNegatives" | "hyperLink" | "autoMarkIncomplete"
             | "hidden" => (if parse_bool(raw, "format.bool")? {
                 "1"
@@ -805,6 +881,15 @@ fn format_to_node(fmt: &FormatDef, colors: &mut Vec<String>) -> Result<Node, Str
                 other => return Err(format!("format.pattern: '{other}' не поддержан")),
             },
             tag if color_tag(tag) => color_add(colors, raw)?.to_string(),
+            tag @ ("height" | "width") => {
+                let v = parse_int(raw, &format!("format.{tag}"))?;
+                if v < 0 {
+                    return Err(format!(
+                        "format.{tag}: '{raw}' вне допустимого диапазона (>= 0)"
+                    ));
+                }
+                v.to_string()
+            }
             _ => parse_int(raw, &format!("format.{tag}"))?.to_string(),
         };
         flags |= 1u64 << bit;
@@ -945,6 +1030,22 @@ fn font_to_node(f: &FontDef, codec: MxlCodec) -> Node {
 }
 
 fn serialize_mxl(doc: &Doc, codec: MxlCodec) -> Result<Vec<u8>, String> {
+    let mut total_rows: usize = 0;
+    for r in &doc.rows {
+        let end = r.index_to.unwrap_or(r.index);
+        let span = end
+            .checked_sub(r.index)
+            .and_then(|d| d.checked_add(1))
+            .ok_or_else(|| "макет SpreadsheetDocument: некорректный диапазон строк".to_string())?;
+        total_rows = total_rows
+            .checked_add(span)
+            .ok_or_else(|| "макет SpreadsheetDocument: переполнение числа строк".to_string())?;
+        if total_rows > MAX_MXL_ROWS {
+            return Err(format!(
+                "макет SpreadsheetDocument: суммарное число строк {total_rows} превышает предел {MAX_MXL_ROWS} (fail-closed)"
+            ));
+        }
+    }
     // Порядок палитры форматов: строки (формат строки, затем ячейки), затем
     // колонки (formatIndex и колонки по возрастанию индекса).
     let mut formats_order: Vec<usize> = Vec::new();

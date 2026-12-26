@@ -302,6 +302,25 @@ src/epf/<Имя>/
   параметрами, форматы, шрифт `Absolute`/`StyleItem style:NormalTextFont`,
   именованные области `NamedItemCells`); неизвестные элементы и форматы
   завершают сборку ошибкой fail-closed.
+- Значения `SpreadsheetDocument` проверяются строго: `xs:decimal` — только
+  конечное число, `xs:boolean` — только `true`/`false`, `protection` —
+  только `true`/`false`, высота шрифта — конечное число
+  `0 < height <= 4096`; повторы `languageSettings`, `templateMode`,
+  `defaultFormatIndex`, `height` отвергаются. Для строк `rowsItem`:
+  `indexTo >= index`, `index`/`indexTo` не больше 1 000 000, суммарное
+  число строк после разворачивания диапазонов — не больше 65 536;
+  превышение — ошибка fail-closed до цикла/аллокации.
+- Имена форм, макетов, языков HTML-страниц, объектов `--config` и
+  ссылочных типов должны быть одиночным компонентом пути (непустые, не
+  `.`/`..`, без `/`, `\`, `:`, управляющих символов и абсолютных путей);
+  итоговый путь проверяется на нахождение внутри каталога исходника или
+  `--config`. Дубли контейнеров `Properties`/`InternalInfo`/`ChildObjects`
+  отвергаются fail-closed. `MinValue`/`MaxValue` `xs:decimal` — только
+  конечные числа; даты `xs:dateTime` проверяются на диапазоны
+  (месяц/день/високосность/время); `DefaultForm`/`AuxiliaryForm` требуют
+  полный формат вида `ExternalDataProcessor.<Имя>.Form.<Форма>` (или
+  `ExternalReport`) с точным совпадением имени; дубли `ChoiceParameters` и
+  `GeneratedType category="Ref"` в `--config` отвергаются.
 - Для `Template` вида `DataCompositionSchema` инструмент записывает исходный
   XML (UTF-8 BOM) в `<uuid>.0`; платформа в golden упаковывает его во
   внутренний трёхчастный конверт (`SchemaFile`/`Settings`), который

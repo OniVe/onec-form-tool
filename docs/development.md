@@ -446,7 +446,11 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
   `f`/`parameter`/`detailParameter`/`tl`/`v`/`d`/`r`, форматы, шрифты
   `Absolute`/`StyleItem style:NormalTextFont`, `NamedItemCells`; в 8.5.x
   `StyleItem` кодируется тегом 8, а цвета — `{4,3,{...},3}`; неизвестные
-  элементы отвергаются); `DataCompositionAppearanceTemplate` — XML с BOM и
+  элементы отвергаются; `xs:decimal`/`xs:boolean`/`protection` и высота
+  шрифта валидируются строго, `indexTo >= index` при пределах
+  `index`/`indexTo` <= 1 000 000 и сумме строк <= 65 536, дубли
+  `languageSettings`/`templateMode`/`defaultFormatIndex`/`height` —
+  ошибка fail-closed); `DataCompositionAppearanceTemplate` — XML с BOM и
   CRLF (в 8.5 добавляется `xmlns:pal=...`); `DataCompositionSchema` —
   исходный XML с UTF-8 BOM (платформа в golden упаковывает его во внутренний
   трёхчастный конверт; принят платформами 8.3.20/8.3.27/8.5.1, dump-back
@@ -460,7 +464,17 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
   отсутствие — платформа генерирует случайные `TypeId`/`ValueId` (инструмент
   делает то же через `gen_uuid`, поэтому байты недетерминированы); лишние
   `GeneratedType` других категорий игнорируются (платформа пишет
-  предупреждение).
+  предупреждение); дублирующийся `GeneratedType` с совпадающим `name`
+  (category=Ref) в `--config` — ошибка fail-closed; дубли контейнеров
+  `InternalInfo`/`Properties`/`ChildObjects` у корня, `Attribute`,
+  `TabularSection`, `Template` и `Form` — ошибка; имена из XML (форм,
+  макетов, языка `<Page>`, объектов `--config`, ссылочных типов) —
+  одиночный компонент пути с проверкой нахождения внутри каталога;
+  `DefaultForm`/`AuxiliaryForm` и `ChoiceForm` — полный формат
+  `<ExternalDataProcessor|ExternalReport>.<Имя>.Form.<Форма>` (точный
+  регистр); `MinValue`/`MaxValue` — конечные числа, даты `xs:dateTime` —
+  диапазоны месяца/дня/времени; дубли `ChoiceParameters` и атрибут `name`
+  в чужом пространстве имён — ошибка.
 - Свойства дескриптора формы (`Forms/<Имя>.xml`, управляемые и обычные
   формы): `FormType` обязателен (`Managed`/`Ordinary`); `IncludeHelpInContents`
   (строго `true`/`false`) кодируется в `class_body[2]` (`1`/`0`),

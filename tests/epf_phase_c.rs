@@ -184,6 +184,29 @@ fn phasec_builds_equivalent_to_golden_8327_and_851() {
     }
 }
 
+#[test]
+fn phasec_builds_on_8323_match_8327_metadata_and_payloads_except_version() {
+    // 8.3.23 использует те же кодеки MXL/форм, что 8.3.27; отличается только
+    // запись version (код платформы 80323 вместо 80327).
+    for (stem, ext) in PHASEC_CROSS_FIXTURES {
+        let built = build_on("8.3.23", stem);
+        let ours = container::read_container(&built).unwrap();
+        let golden = container::read_epf(&fixture(&format!("{stem}_8327.{ext}"))).unwrap();
+        let version = ours
+            .iter()
+            .find(|e| e.name == "version")
+            .unwrap_or_else(|| panic!("{stem}@8.3.23: нет записи version"));
+        assert_eq!(
+            brace::write(&parse_brace(&version.data)).replace(['\r', '\n'], ""),
+            "{{216,0,{80323,0}}}",
+            "{stem}@8.3.23: version"
+        );
+        let ours_rest: Vec<Entry> = ours.into_iter().filter(|e| e.name != "version").collect();
+        let golden_rest: Vec<Entry> = golden.into_iter().filter(|e| e.name != "version").collect();
+        assert_phasec_equivalent(&format!("{stem}@8.3.23"), &ours_rest, &golden_rest);
+    }
+}
+
 fn root_metadata_entry(entries: &[Entry]) -> Node {
     parse_brace(
         &entries
@@ -414,7 +437,14 @@ fn phasec_builds_on_all_profiles() {
                 profile,
             )
             .unwrap_or_else(|e| panic!("{stem} на {platform}: {e}"));
-            assert!(!built.is_empty());
+            let entries = container::read_container(&built)
+                .unwrap_or_else(|e| panic!("{stem} на {platform}: контейнер: {e}"));
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.name == "11111111-1111-4111-8111-111111111111"),
+                "{stem} на {platform}: нет корневой записи метаданных"
+            );
         }
     }
 }
@@ -787,4 +817,429 @@ fn phasec_rejects_bad_tabular_sections_and_templates() {
     })
     .unwrap_err();
     assert!(err.contains("ровно одна страница"), "{err}");
+}
+
+fn mxl_doc(body: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<document xmlns="http://v8.1c.ru/8.2/data/spreadsheet" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">{body}</document>"#
+    )
+}
+
+fn mxl_format_doc(format_inner: &str) -> String {
+    mxl_doc(&format!(
+        "<defaultFormatIndex>1</defaultFormatIndex><format>{format_inner}</format>"
+    ))
+}
+
+fn mxl_cell_doc(cell_inner: &str) -> String {
+    mxl_doc(&format!(
+        "<rowsItem><index>0</index><row><c><c>{cell_inner}</c></c></row></rowsItem>"
+    ))
+}
+
+#[test]
+fn phasec_rejects_non_ascii_and_invalid_mxl_colors() {
+    // M1: не-ASCII 6-байтный цвет не должен паниковать (fail-closed Err).
+    for color in [
+        "#aбbв", "#12345", "#1234567", "#gggggg", "#12345z", "#+12345",
+    ] {
+        let xml = mxl_format_doc(&format!("<backColor>{color}</backColor>"));
+        let err = mxl::build_mxl_bytes(&xml)
+            .map(|_| ())
+            .expect_err(&format!("цвет {color} должен быть отвергнут"));
+        assert!(
+            err.contains("цвет") && err.contains("#RRGGBB"),
+            "{color}: {err}"
+        );
+    }
+    // Контроль: валидный #RRGGBB по-прежнему собирается.
+    let ok = mxl::build_mxl_bytes(&mxl_format_doc("<backColor>#112233</backColor>")).unwrap();
+    assert!(ok.starts_with(b"MOXCEL\0"));
+}
+
+#[test]
+fn phasec_rejects_invalid_typed_values_and_sizes_in_mxl() {
+    // M2: xs:decimal с мусором/неконечным — Err, не тихая строка S.
+    for raw in ["abc", "NaN", "inf", "1e999", ""] {
+        let xml = mxl_cell_doc(&format!(r#"<v xsi:type="xs:decimal">{raw}</v>"#));
+        let err = mxl::build_mxl_bytes(&xml).map(|_| ()).unwrap_err();
+        assert!(err.contains("xs:decimal"), "{raw:?}: {err}");
+    }
+    // xs:boolean: только true/false.
+    for raw in ["maybe", "True", "1"] {
+        let xml = mxl_cell_doc(&format!(r#"<v xsi:type="xs:boolean">{raw}</v>"#));
+        let err = mxl::build_mxl_bytes(&xml).map(|_| ()).unwrap_err();
+        assert!(err.contains("xs:boolean"), "{raw}: {err}");
+    }
+    // protection: только true/false.
+    let err = mxl::build_mxl_bytes(&mxl_format_doc("<protection>abc</protection>"))
+        .map(|_| ())
+        .unwrap_err();
+    assert!(err.contains("protection"), "{err}");
+    // height шрифта: конечное число в допустимом диапазоне.
+    for height in ["NaN", "inf", "1e999", "0", "-1", "5000"] {
+        let xml = mxl_doc(&format!(
+            r#"<font kind="Absolute" faceName="Arial" height="{height}"/>"#
+        ));
+        let err = mxl::build_mxl_bytes(&xml).map(|_| ()).unwrap_err();
+        assert!(err.contains("font.height"), "{height}: {err}");
+    }
+    // Контроль: валидные значения собираются.
+    let ok = mxl::build_mxl_bytes(&mxl_cell_doc(r#"<v xsi:type="xs:decimal">1.5</v>"#)).unwrap();
+    assert!(ok.starts_with(b"MOXCEL\0"));
+    let ok = mxl::build_mxl_bytes(&mxl_cell_doc(r#"<v xsi:type="xs:boolean">false</v>"#)).unwrap();
+    assert!(ok.starts_with(b"MOXCEL\0"));
+    let ok = mxl::build_mxl_bytes(&mxl_format_doc("<protection>true</protection>")).unwrap();
+    assert!(ok.starts_with(b"MOXCEL\0"));
+    let ok = mxl::build_mxl_bytes(&mxl_doc(
+        r#"<font kind="Absolute" faceName="Arial" height="10"/>"#,
+    ))
+    .unwrap();
+    assert!(ok.starts_with(b"MOXCEL\0"));
+}
+
+#[test]
+fn phasec_rejects_out_of_range_mxl_row_ranges() {
+    // M3: indexTo меньше index.
+    let err = mxl::build_mxl_bytes(&mxl_doc(
+        r#"<rowsItem><index>5</index><indexTo>3</indexTo><row/></rowsItem>"#,
+    ))
+    .map(|_| ())
+    .unwrap_err();
+    assert!(err.contains("indexTo") && err.contains("меньше"), "{err}");
+    // Огромные/предельные indexTo и index: Err до цикла/аллокации.
+    for to in ["600000", "1000001", "18446744073709551615"] {
+        let err = mxl::build_mxl_bytes(&mxl_doc(&format!(
+            r#"<rowsItem><index>0</index><indexTo>{to}</indexTo><row/></rowsItem>"#
+        )))
+        .map(|_| ())
+        .unwrap_err();
+        assert!(
+            err.contains("предел") || err.contains("превышает"),
+            "{to}: {err}"
+        );
+    }
+    let err = mxl::build_mxl_bytes(&mxl_doc(
+        r#"<rowsItem><index>2000000</index><row/></rowsItem>"#,
+    ))
+    .map(|_| ())
+    .unwrap_err();
+    assert!(err.contains("index") && err.contains("превышает"), "{err}");
+    // Суммарное число строк сверх предела — Err.
+    let mut rows = String::new();
+    for i in 0..70u32 {
+        let start = i * 1000;
+        rows.push_str(&format!(
+            r#"<rowsItem><index>{start}</index><indexTo>{}</indexTo><row/></rowsItem>"#,
+            start + 999
+        ));
+    }
+    let err = mxl::build_mxl_bytes(&mxl_doc(&rows))
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        err.contains("суммарное число строк") && err.contains("предел"),
+        "{err}"
+    );
+    // Контроль: корректные диапазоны собираются.
+    for rows in [
+        r#"<rowsItem><index>0</index><indexTo>1</indexTo><row/></rowsItem>"#,
+        r#"<rowsItem><index>2</index><indexTo>2</indexTo><row/></rowsItem>"#,
+        r#"<rowsItem><index>0</index><row/></rowsItem>"#,
+    ] {
+        let ok = mxl::build_mxl_bytes(&mxl_doc(rows)).unwrap();
+        assert!(ok.starts_with(b"MOXCEL\0"), "{rows}");
+    }
+}
+
+#[test]
+fn phasec_rejects_path_like_names_from_xml() {
+    // M4: имена форм/макетов/языка/типов из XML — только одиночный компонент пути.
+    for bad in ["../Форма", "sub/Форма", "C:\\evil", "", ".", ".."] {
+        let err = build_edited_xml("p_a_rich_safe", |xml| {
+            replace_once(xml, "<Form>Форма</Form>", &format!("<Form>{bad}</Form>"))
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("Form")
+                && (err.contains("недопустим")
+                    || err.contains("пустое имя")
+                    || err.contains("недопустимые символы")),
+            "{bad:?}: {err}"
+        );
+    }
+    for bad in ["../МакетMxl", "sub\\МакетMxl", "", ".."] {
+        let err = build_edited_xml("p_tpl_mxl_props", |xml| {
+            replace_once(
+                xml,
+                "<Template>МакетMxl</Template>",
+                &format!("<Template>{bad}</Template>"),
+            )
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("Template")
+                && (err.contains("недопустим")
+                    || err.contains("пустое имя")
+                    || err.contains("недопустимые символы")),
+            "{bad:?}: {err}"
+        );
+    }
+    // Язык HTML-страницы из <Page>.
+    for bad in ["../ru", "sub/ru", "C:\\ru", "..", ""] {
+        let err = build_with_tree_edit("p_tpl_html", |dir| {
+            let path = dir.join("Templates/МакетHtml/Ext/Template.xml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = replace_once(text, "<Page>ru</Page>", &format!("<Page>{bad}</Page>"));
+            std::fs::write(&path, text).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("Page") || err.contains("пустой"),
+            "{bad:?}: {err}"
+        );
+    }
+    // Имя объекта ссылочного типа из --config.
+    for bad in ["sub/evil", "../evil", "C:\\evil"] {
+        let err = build_edited_xml("p_ref_cat_cfg", |xml| {
+            replace_once(
+                xml,
+                "CatalogRef.ТестовыйОбъект",
+                &format!("CatalogRef.{bad}"),
+            )
+        })
+        .unwrap_err();
+        assert!(
+            (err.contains("ссылочного типа") || err.contains("ссылочный тип"))
+                && (err.contains("недопустим")
+                    || err.contains("недопустимые символы")
+                    || err.contains("пустое имя")),
+            "{bad:?}: {err}"
+        );
+    }
+    // Имя формы в ссылке ChoiceForm (Catalog.<Имя>.Form.<Форма>).
+    for bad in ["sub/evil", "C:\\evil"] {
+        let err = build_edited_xml("p_ref_choiceform_cat_cfg", |xml| {
+            replace_once(
+                xml,
+                "Catalog.ТестовыйОбъект.Form.ФормаЭлемента",
+                &format!("Catalog.{bad}.Form.ФормаЭлемента"),
+            )
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("ChoiceForm")
+                && (err.contains("недопустим") || err.contains("недопустимые символы")),
+            "{bad:?}: {err}"
+        );
+    }
+}
+
+#[test]
+fn phasec_rejects_duplicate_containers_and_mxl_fields() {
+    // M5: дубли контейнеров у корневого объекта.
+    for (tag, inserted) in [
+        ("Properties", "<Properties/>"),
+        ("InternalInfo", "<InternalInfo/>"),
+        ("ChildObjects", "<ChildObjects/>"),
+    ] {
+        let err = build_edited_xml("p_a_rich_safe", |xml| {
+            replace_once(
+                xml,
+                "</ExternalDataProcessor>",
+                &format!("{inserted}</ExternalDataProcessor>"),
+            )
+        })
+        .unwrap_err();
+        assert!(err.contains(tag) && err.contains("дважды"), "{tag}: {err}");
+    }
+    // Дубль Properties у Attribute.
+    let err = build_edited_xml("p_ref_cat_cfg", |xml| {
+        replace_once(
+            xml,
+            "</Properties></Attribute>",
+            "</Properties><Properties/></Attribute>",
+        )
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("Attribute") && err.contains("Properties") && err.contains("дважды"),
+        "{err}"
+    );
+    // Дубли контейнеров у TabularSection.
+    for (tag, inserted) in [
+        ("InternalInfo", "<InternalInfo/>"),
+        ("Properties", "<Properties/>"),
+        ("ChildObjects", "<ChildObjects/>"),
+    ] {
+        let err = build_edited_xml("p_ts_props", |xml| {
+            replace_once(
+                xml,
+                "</TabularSection>",
+                &format!("{inserted}</TabularSection>"),
+            )
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("TabularSection") && err.contains(tag) && err.contains("дважды"),
+            "{tag}: {err}"
+        );
+    }
+    // Дубль Properties у дескриптора Form.
+    let err = build_with_tree_edit("p_a_rich_safe", |dir| {
+        let path = dir.join("Forms/Форма.xml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = replace_once(text, "</Properties>", "</Properties><Properties/>");
+        std::fs::write(&path, text).unwrap();
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("Form") && err.contains("Properties") && err.contains("дважды"),
+        "{err}"
+    );
+    // Дубль Properties у дескриптора Template.
+    let err = build_with_tree_edit("p_tpl_mxl_props", |dir| {
+        let path = dir.join("Templates/МакетMxl.xml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let text = replace_once(text, "</Properties>", "</Properties><Properties/>");
+        std::fs::write(&path, text).unwrap();
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("Template") && err.contains("Properties") && err.contains("дважды"),
+        "{err}"
+    );
+    // Дубли полей MXL.
+    for (tag, body) in [
+        ("languageSettings", "<languageSettings/><languageSettings/>"),
+        (
+            "templateMode",
+            "<templateMode>true</templateMode><templateMode>true</templateMode>",
+        ),
+        (
+            "defaultFormatIndex",
+            "<defaultFormatIndex>0</defaultFormatIndex><defaultFormatIndex>0</defaultFormatIndex>",
+        ),
+        ("height", "<height>1</height><height>1</height>"),
+    ] {
+        let err = mxl::build_mxl_bytes(&mxl_doc(body))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains(tag) && err.contains("дважды"), "{tag}: {err}");
+    }
+}
+
+#[test]
+fn phasec_rejects_bad_metadata_values_dates_refs_and_duplicates() {
+    // M6: MinValue/MaxValue — только конечные числа.
+    for bad in ["NaN", "inf", "1e999"] {
+        let err = build_edited_xml("p_a_rich_safe", |xml| {
+            replace_once(
+                xml,
+                r#"<MinValue xsi:type="xs:decimal">0</MinValue>"#,
+                &format!(r#"<MinValue xsi:type="xs:decimal">{bad}</MinValue>"#),
+            )
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("MinValue") && err.contains("не число"),
+            "{bad}: {err}"
+        );
+    }
+    // Даты: проверка диапазонов (месяц/день/високосность/время).
+    for bad in [
+        "9999-99-99T99:99:99",
+        "2023-02-29T00:00:00",
+        "2024-13-01T00:00:00",
+        "2024-01-01T24:00:00",
+        "2024-01-01T00:60:00",
+        "0000-01-01T00:00:00",
+    ] {
+        let err = build_edited_xml("p_a_rich_safe", |xml| {
+            replace_once(
+                xml,
+                r#"<MinValue xsi:type="xs:decimal">0</MinValue>"#,
+                &format!(r#"<MinValue xsi:type="xs:dateTime">{bad}</MinValue>"#),
+            )
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("MinValue")
+                && (err.contains("недопустим") || err.contains("не в формате")),
+            "{bad}: {err}"
+        );
+    }
+    // Контроль: корректная дата (29.02 високосного года) собирается.
+    build_edited_xml("p_a_rich_safe", |xml| {
+        replace_once(
+            xml,
+            r#"<MinValue xsi:type="xs:decimal">0</MinValue>"#,
+            r#"<MinValue xsi:type="xs:dateTime">2024-02-29T23:59:59</MinValue>"#,
+        )
+    })
+    .unwrap();
+    // DefaultForm/AuxiliaryForm: полный формат, префикс объекта и точный регистр.
+    for bad in [
+        "Произвольный.Префикс.Форма",
+        "ExternalDataProcessor.Другой.Form.Форма",
+        "ExternalDataProcessor.p_a_rich_safe.Form.форма",
+        "ExternalDataProcessor.p_a_rich_safe.Форма",
+    ] {
+        let err = build_edited_xml("p_a_rich_safe", |xml| {
+            replace_once(
+                xml,
+                "<DefaultForm>ExternalDataProcessor.p_a_rich_safe.Form.Форма</DefaultForm>",
+                &format!("<DefaultForm>{bad}</DefaultForm>"),
+            )
+        })
+        .unwrap_err();
+        assert!(err.contains("DefaultForm"), "{bad}: {err}");
+    }
+    // Дубли ChoiceParameters и атрибут name в чужом пространстве имён.
+    let err = build_edited_xml("p_ref_choiceparams_cfg", |xml| {
+        replace_once(
+            xml,
+            r#"<ChoiceParameters><app:item name="Отбор.Активен"><app:value xsi:type="xr:DesignTimeRef">Catalog.ТестовыйОбъект.EmptyRef</app:value></app:item></ChoiceParameters>"#,
+            r#"<ChoiceParameters><app:item name="Отбор.Активен"><app:value xsi:type="xr:DesignTimeRef">Catalog.ТестовыйОбъект.EmptyRef</app:value></app:item><app:item name="Отбор.Активен"><app:value xsi:type="xr:DesignTimeRef">Catalog.ТестовыйОбъект.EmptyRef</app:value></app:item></ChoiceParameters>"#,
+        )
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("ChoiceParameters") && err.contains("Отбор.Активен") && err.contains("дважды"),
+        "{err}"
+    );
+    let err = build_edited_xml("p_ref_choiceparams_cfg", |xml| {
+        replace_once(
+            xml,
+            r#"<app:item name="Отбор.Активен">"#,
+            r#"<app:item xr:name="Отбор.Активен">"#,
+        )
+    })
+    .unwrap_err();
+    assert!(err.contains("app:item") && err.contains("name"), "{err}");
+    // Дублирующийся GeneratedType category=Ref в --config.
+    let dir = temp_dir("dup-gen");
+    copy_dir_all(&fixture("cf_ref"), &dir.join("cf"));
+    let cat = dir.join("cf/Catalogs/ТестовыйОбъект.xml");
+    let text = std::fs::read_to_string(&cat).unwrap();
+    let start_tag = r#"<xr:GeneratedType name="CatalogRef.ТестовыйОбъект" category="Ref">"#;
+    let start = text
+        .find(start_tag)
+        .unwrap_or_else(|| panic!("нет GeneratedType Ref в cf_ref"));
+    let close = "</xr:GeneratedType>";
+    let end = text[start..].find(close).unwrap() + start + close.len();
+    let dup = text[start..end].to_string();
+    std::fs::write(&cat, format!("{}{}{}", &text[..end], dup, &text[end..])).unwrap();
+    copy_dir_all(&fixture("p_ref_cat_cfg"), &dir.join("p_ref_cat_cfg"));
+    let xml_path = dir.join("p_ref_cat_cfg.xml");
+    std::fs::copy(fixture("p_ref_cat_cfg.xml"), &xml_path).unwrap();
+    let bundle = bundle_8320();
+    let err =
+        epf::build_epf_bytes_with_config(&xml_path, Some(&dir.join("cf")), &bundle).unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        err.contains("GeneratedType") && err.contains("дублир"),
+        "{err}"
+    );
 }

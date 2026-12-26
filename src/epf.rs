@@ -171,6 +171,48 @@ fn resolve_config_root(source_xml: &Path, explicit: Option<&Path>) -> Option<Pat
     cf.is_dir().then_some(cf)
 }
 
+/// Проверяет, что имя из XML является одиночным компонентом пути:
+/// непустое, не `.`/`..`, без разделителей пути, диска, управляющих символов
+/// и не абсолютный путь.
+fn validate_path_name(name: &str, what: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err(format!("{what}: пустое имя"));
+    }
+    if name == "." || name == ".." {
+        return Err(format!("{what}: недопустимое имя '{name}'"));
+    }
+    if name
+        .chars()
+        .any(|c| c == '/' || c == '\\' || c == ':' || c.is_control())
+    {
+        return Err(format!(
+            "{what}: имя '{name}' содержит недопустимые символы (разделитель пути/диск/управляющий символ)"
+        ));
+    }
+    if Path::new(name).is_absolute() {
+        return Err(format!("{what}: абсолютный путь '{name}' недопустим"));
+    }
+    Ok(())
+}
+
+/// Собирает путь из проверенных компонентов и убеждается, что итог остаётся
+/// внутри `root` (fail-closed до чтения файла).
+fn checked_join(root: &Path, components: &[&str], what: &str) -> Result<PathBuf, String> {
+    let mut path = root.to_path_buf();
+    for component in components {
+        validate_path_name(component, what)?;
+        path.push(component);
+    }
+    if !path.starts_with(root) {
+        return Err(format!(
+            "{what}: путь '{}' выходит за пределы '{}' (fail-closed)",
+            path.display(),
+            root.display()
+        ));
+    }
+    Ok(path)
+}
+
 pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
     source_xml: &Path,
     config_dir: Option<&Path>,
@@ -255,12 +297,19 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
         None => (gen_uuid(), gen_uuid()),
     };
 
+    let mut seen_containers = std::collections::HashSet::new();
     for c in &obj.children {
         if !matches!(
             c.local.as_str(),
             "InternalInfo" | "Properties" | "ChildObjects"
         ) {
             return Err(format!("{kind_name}: элемент <{}> не поддержан", c.local));
+        }
+        if !seen_containers.insert(c.local.clone()) {
+            return Err(format!(
+                "{kind_name}: контейнер <{}> указан дважды (fail-closed)",
+                c.local
+            ));
         }
     }
     let props = obj.child("Properties").ok_or("нет Properties")?;
@@ -350,7 +399,13 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
     // Формы.
     let mut forms: Vec<FormDef> = Vec::new();
     for fname in &form_names {
-        let desc_path = base_dir.join("Forms").join(format!("{fname}.xml"));
+        validate_path_name(fname, "ChildObjects.Form")?;
+        let desc_file = format!("{fname}.xml");
+        let desc_path = checked_join(
+            &base_dir,
+            &["Forms", &desc_file],
+            &format!("ChildObjects.Form '{fname}'"),
+        )?;
         let desc_text = read_xml_text(&desc_path)?;
         let desc_doc = xml::parse(&desc_text)?;
         if desc_doc.local != "MetaDataObject" {
@@ -364,6 +419,7 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
         let fnode = desc_doc
             .child("Form")
             .ok_or_else(|| format!("{}: нет Form", desc_path.display()))?;
+        let mut seen_form_props = false;
         for c in &fnode.children {
             if c.local != "Properties" {
                 return Err(format!(
@@ -372,6 +428,13 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
                     c.local
                 ));
             }
+            if seen_form_props {
+                return Err(format!(
+                    "{}: Form: контейнер <Properties> указан дважды (fail-closed)",
+                    desc_path.display()
+                ));
+            }
+            seen_form_props = true;
         }
         let fuuid = fnode.attr("uuid").ok_or("Form: нет uuid")?.to_string();
         let fprops = fnode.child("Properties").ok_or("Form: нет Properties")?;
@@ -459,18 +522,17 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
         };
         match form_type {
             FormType::Managed => {
-                let layout_path = base_dir
-                    .join("Forms")
-                    .join(fname)
-                    .join("Ext")
-                    .join("Form.xml");
+                let layout_path = checked_join(
+                    &base_dir,
+                    &["Forms", fname, "Ext", "Form.xml"],
+                    &format!("форма '{fname}'"),
+                )?;
                 let layout = read_xml_text(&layout_path)?;
-                let module_path = base_dir
-                    .join("Forms")
-                    .join(fname)
-                    .join("Ext")
-                    .join("Form")
-                    .join("Module.bsl");
+                let module_path = checked_join(
+                    &base_dir,
+                    &["Forms", fname, "Ext", "Form", "Module.bsl"],
+                    &format!("форма '{fname}'"),
+                )?;
                 let module = read_text_lossy(&module_path)?;
                 let built = form::build_form(
                     profile, &desc, &obj_name, &type_id, &layout, &module, config_dir, is_report,
@@ -479,7 +541,11 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
                 forms.push(FormDef::from_built(fuuid.clone(), fname.clone(), built));
             }
             FormType::Ordinary => {
-                let ext_dir = base_dir.join("Forms").join(fname).join("Ext");
+                let ext_dir = checked_join(
+                    &base_dir,
+                    &["Forms", fname, "Ext"],
+                    &format!("форма '{fname}'"),
+                )?;
                 let layout_xml = ext_dir.join("Form.xml");
                 if layout_xml.exists() {
                     return Err(format!(
@@ -521,6 +587,8 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
     let mut meta_ctx = MetaCtx {
         config_dir,
         forms: &forms,
+        obj_name: &obj_name,
+        is_report,
         metadata_refs: Vec::new(),
         type_refs: Vec::new(),
     };
@@ -537,12 +605,13 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
         templates.push(parse_template(tname, &base_dir, profile)?);
     }
 
-    let default_form_uuid = resolve_form_ref(&default_form_ref, &forms)
-        .ok_or_else(|| format!("не удалось разрешить DefaultForm '{default_form_ref}'"))?;
+    let default_form_uuid =
+        resolve_form_ref(&default_form_ref, &forms, Some((kind_name, &obj_name)))
+            .ok_or_else(|| format!("не удалось разрешить DefaultForm '{default_form_ref}'"))?;
     let aux_form_uuid = if aux_form_ref.is_empty() {
         ZERO_UUID.to_string()
     } else {
-        resolve_form_ref(&aux_form_ref, &forms)
+        resolve_form_ref(&aux_form_ref, &forms, Some((kind_name, &obj_name)))
             .ok_or_else(|| format!("не удалось разрешить AuxiliaryForm '{aux_form_ref}'"))?
     };
     let dcs_template: Option<&TemplateDef> = if dcs_ref.is_empty() {
@@ -823,15 +892,33 @@ fn validate_ordinary_form_bin(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_form_ref(reference: &str, forms: &[FormDef]) -> Option<String> {
+fn resolve_form_ref(
+    reference: &str,
+    forms: &[FormDef],
+    expected: Option<(&str, &str)>,
+) -> Option<String> {
     let reference = reference.trim();
     if reference.is_empty() {
         return Some(ZERO_UUID.to_string());
     }
-    let form_name = reference.rsplit('.').next().unwrap_or(reference);
+    let parts: Vec<&str> = reference.split('.').collect();
+    if parts.len() != 4 || parts[2] != "Form" {
+        return None;
+    }
+    if !matches!(parts[0], "ExternalDataProcessor" | "ExternalReport") {
+        return None;
+    }
+    if let Some((kind, obj_name)) = expected
+        && (parts[0] != kind || parts[1] != obj_name)
+    {
+        return None;
+    }
+    if parts[1].is_empty() || parts[3].is_empty() {
+        return None;
+    }
     forms
         .iter()
-        .find(|f| f.name == form_name || f.name.eq_ignore_ascii_case(form_name))
+        .find(|f| f.name == parts[3])
         .map(|f| f.uuid.clone())
 }
 
@@ -925,6 +1012,8 @@ fn meta_name_block(uuid: &str, name: &str, synonym: &[(String, String)], comment
 struct MetaCtx<'a> {
     config_dir: Option<&'a Path>,
     forms: &'a [FormDef],
+    obj_name: &'a str,
+    is_report: bool,
     metadata_refs: Vec<form::MetadataRef>,
     type_refs: Vec<(String, String, String)>,
 }
@@ -973,7 +1062,13 @@ impl MetaCtx<'_> {
                 "{what}: для ссылочного типа '{type_name}' нужен каталог конфигурации (--config src/cf)"
             )
         })?;
-        let path = root.join(folder).join(format!("{name}.xml"));
+        validate_path_name(name, &format!("{what}: имя ссылочного типа '{type_name}'"))?;
+        let type_file = format!("{name}.xml");
+        let path = checked_join(
+            root,
+            &[folder, &type_file],
+            &format!("{what}: ссылочный тип '{type_name}'"),
+        )?;
         let text = read_xml_text(&path)?;
         let doc = xml::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let obj = doc
@@ -993,6 +1088,12 @@ impl MetaCtx<'_> {
             .enumerate()
         {
             if gt.attr("name") == Some(type_name) {
+                if found.is_some() {
+                    return Err(format!(
+                        "{}: дублирующийся GeneratedType '{type_name}' (fail-closed)",
+                        path.display()
+                    ));
+                }
                 if gt.attr("category") != Some("Ref") {
                     return Err(format!(
                         "{}: GeneratedType '{type_name}' имеет category '{}', ожидался Ref",
@@ -1006,7 +1107,6 @@ impl MetaCtx<'_> {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| format!("{}: нет TypeId для '{type_name}'", path.display()))?;
                 found = Some((type_id, rank));
-                break;
             }
         }
         let (type_id, rank) = found.ok_or_else(|| {
@@ -1033,9 +1133,15 @@ impl MetaCtx<'_> {
         if reference.starts_with("ExternalDataProcessor.")
             || reference.starts_with("ExternalReport.")
         {
-            return resolve_form_ref(reference, self.forms).ok_or_else(|| {
-                format!("{what}: форма '{reference}' не найдена среди ChildObjects.Form")
-            });
+            let kind = if self.is_report {
+                "ExternalReport"
+            } else {
+                "ExternalDataProcessor"
+            };
+            return resolve_form_ref(reference, self.forms, Some((kind, self.obj_name)))
+                .ok_or_else(|| {
+                    format!("{what}: форма '{reference}' не найдена среди ChildObjects.Form")
+                });
         }
         let parts: Vec<&str> = reference.split('.').collect();
         if parts.len() != 4 || parts[2] != "Form" {
@@ -1058,11 +1164,14 @@ impl MetaCtx<'_> {
                 "{what}: для ссылки ChoiceForm '{reference}' нужен каталог конфигурации (--config src/cf)"
             )
         })?;
-        let path = root
-            .join(folder)
-            .join(name)
-            .join("Forms")
-            .join(format!("{form}.xml"));
+        validate_path_name(name, &format!("{what}: ссылка ChoiceForm '{reference}'"))?;
+        validate_path_name(form, &format!("{what}: ссылка ChoiceForm '{reference}'"))?;
+        let form_file = format!("{form}.xml");
+        let path = checked_join(
+            root,
+            &[folder, name, "Forms", &form_file],
+            &format!("{what}: ссылка ChoiceForm '{reference}'"),
+        )?;
         let text = read_xml_text(&path)?;
         let doc = xml::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         let form_uuid = doc
@@ -1344,10 +1453,15 @@ fn parse_attribute_type(node: &XNode, ctx: &mut MetaCtx, attr_name: &str) -> Res
 
 fn parse_attribute(el: &XNode, ctx: &mut MetaCtx) -> Result<AttributeDef, String> {
     let uuid = el.attr("uuid").ok_or("Attribute: нет uuid")?.to_string();
+    let mut seen_properties = false;
     for c in &el.children {
         if c.local != "Properties" {
             return Err(format!("Attribute: элемент <{}> не поддержан", c.local));
         }
+        if seen_properties {
+            return Err("Attribute: контейнер <Properties> указан дважды (fail-closed)".into());
+        }
+        seen_properties = true;
     }
     let props = el.child("Properties").ok_or("Attribute: нет Properties")?;
     let mut name = String::new();
@@ -1580,6 +1694,7 @@ fn parse_choice_parameters(
         return Err(format!("{what}: неожиданный текст вне app:item"));
     }
     let mut pairs: Vec<(String, Node)> = Vec::new();
+    let mut seen_names = std::collections::HashSet::new();
     for item in &node.children {
         if item.local != "item" {
             return Err(format!(
@@ -1587,12 +1702,19 @@ fn parse_choice_parameters(
                 item.local
             ));
         }
-        if item.attrs.len() != 1 || item.attrs[0].local != "name" {
-            return Err(format!("{what}: у app:item поддержан только атрибут name"));
+        if item.attrs.len() != 1 || item.attrs[0].local != "name" || !item.attrs[0].ns.is_empty() {
+            return Err(format!(
+                "{what}: у app:item поддержан только атрибут name без пространства имён"
+            ));
         }
         let param_name = item.attrs[0].value.clone();
         if param_name.is_empty() {
             return Err(format!("{what}: пустое имя параметра"));
+        }
+        if !seen_names.insert(param_name.clone()) {
+            return Err(format!(
+                "{what}: параметр '{param_name}' указан дважды (fail-closed)"
+            ));
         }
         if !item.text.trim().is_empty() || item.children.len() != 1 {
             return Err(format!(
@@ -1668,7 +1790,10 @@ fn parse_min_max_value(node: &XNode, what: &str) -> Result<Node, String> {
             }
             let value = if let Ok(i) = raw.parse::<i64>() {
                 i.to_string()
-            } else if raw.parse::<f64>().is_ok() {
+            } else if let Ok(f) = raw.parse::<f64>() {
+                if !f.is_finite() {
+                    return Err(format!("{what}: '{raw}' не число (не конечное значение)"));
+                }
                 raw.clone()
             } else {
                 return Err(format!("{what}: '{raw}' не число"));
@@ -1698,6 +1823,42 @@ fn parse_datetime_digits(raw: &str, what: &str) -> Result<String, String> {
             .any(|(i, c)| !matches!(i, 4 | 7 | 10 | 13 | 16) && !c.is_ascii_digit())
     {
         return Err(format!("{what}: '{raw}' не в формате ГГГГ-ММ-ДДTЧЧ:ММ:СС"));
+    }
+    let num = |from: usize, to: usize| -> u32 {
+        raw[from..to]
+            .parse::<u32>()
+            .expect("проверено: только ASCII-цифры")
+    };
+    let year = num(0, 4);
+    let month = num(5, 7);
+    let day = num(8, 10);
+    let hour = num(11, 13);
+    let minute = num(14, 16);
+    let second = num(17, 19);
+    if year == 0 || !(1..=12).contains(&month) {
+        return Err(format!(
+            "{what}: '{raw}' содержит недопустимую дату (год/месяц)"
+        ));
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][(month - 1) as usize];
+    if day == 0 || day > days_in_month || hour > 23 || minute > 59 || second > 59 {
+        return Err(format!(
+            "{what}: '{raw}' содержит недопустимую дату/время (диапазон)"
+        ));
     }
     Ok(raw.chars().filter(|c| c.is_ascii_digit()).collect())
 }
@@ -1748,9 +1909,32 @@ fn parse_tabular_section(el: &XNode, ctx: &mut MetaCtx) -> Result<TabularSection
     let mut children: Option<&XNode> = None;
     for c in &el.children {
         match c.local.as_str() {
-            "InternalInfo" => internal_info = Some(c),
-            "Properties" => props = Some(c),
-            "ChildObjects" => children = Some(c),
+            "InternalInfo" => {
+                if internal_info.is_some() {
+                    return Err(
+                        "TabularSection: контейнер <InternalInfo> указан дважды (fail-closed)"
+                            .into(),
+                    );
+                }
+                internal_info = Some(c);
+            }
+            "Properties" => {
+                if props.is_some() {
+                    return Err(
+                        "TabularSection: контейнер <Properties> указан дважды (fail-closed)".into(),
+                    );
+                }
+                props = Some(c);
+            }
+            "ChildObjects" => {
+                if children.is_some() {
+                    return Err(
+                        "TabularSection: контейнер <ChildObjects> указан дважды (fail-closed)"
+                            .into(),
+                    );
+                }
+                children = Some(c);
+            }
             other => {
                 return Err(format!(
                     "TabularSection: элемент <{other}> не поддержан (fail-closed)"
@@ -1873,7 +2057,13 @@ fn parse_template(
     base_dir: &Path,
     profile: &PlatformProfile,
 ) -> Result<TemplateDef, String> {
-    let desc_path = base_dir.join("Templates").join(format!("{name}.xml"));
+    validate_path_name(name, "ChildObjects.Template")?;
+    let desc_file = format!("{name}.xml");
+    let desc_path = checked_join(
+        base_dir,
+        &["Templates", &desc_file],
+        &format!("ChildObjects.Template '{name}'"),
+    )?;
     let desc_text = read_xml_text(&desc_path)?;
     let desc_doc = xml::parse(&desc_text)?;
     crate::bundle::validate_source_xml_version(
@@ -1891,6 +2081,7 @@ fn parse_template(
         .attr("uuid")
         .ok_or_else(|| format!("{}: Template: нет uuid", desc_path.display()))?
         .to_string();
+    let mut seen_properties = false;
     for c in &node.children {
         if c.local != "Properties" {
             return Err(format!(
@@ -1899,6 +2090,13 @@ fn parse_template(
                 c.local
             ));
         }
+        if seen_properties {
+            return Err(format!(
+                "{}: Template: контейнер <Properties> указан дважды (fail-closed)",
+                desc_path.display()
+            ));
+        }
+        seen_properties = true;
     }
     let props = node
         .child("Properties")
@@ -1958,7 +2156,11 @@ fn parse_template(
         }
         None => return Err(format!("Template '{name}': нет TemplateType")),
     };
-    let tpl_ext_dir = base_dir.join("Templates").join(name).join("Ext");
+    let tpl_ext_dir = checked_join(
+        base_dir,
+        &["Templates", name, "Ext"],
+        &format!("Template '{name}'"),
+    )?;
     let payload = match kind {
         TemplateKind::TextDocument => {
             let payload_path = tpl_ext_dir.join("Template.txt");
@@ -2014,6 +2216,7 @@ fn parse_template(
                 if lang.is_empty() {
                     return Err(format!("{}: пустой <Page>", help_path.display()));
                 }
+                validate_path_name(&lang, &format!("{}: <Page>", help_path.display()))?;
                 pages.push(lang);
             }
             if pages.len() != 1 {
@@ -2023,7 +2226,12 @@ fn parse_template(
                 ));
             }
             let lang = &pages[0];
-            let html_path = tpl_ext_dir.join("Template").join(format!("{lang}.html"));
+            let html_file = format!("{lang}.html");
+            let html_path = checked_join(
+                &tpl_ext_dir,
+                &["Template", &html_file],
+                &format!("Template '{name}': HTMLDocument"),
+            )?;
             let html =
                 std::fs::read(&html_path).map_err(|e| format!("{}: {e}", html_path.display()))?;
             let with_bom = canonicalize_html_document(&html)
@@ -2241,16 +2449,13 @@ fn canonicalize_html_document(raw: &[u8]) -> Result<Vec<u8>, String> {
         out.push('>');
         pos = i + 1;
         if matches!(name.as_str(), "script" | "style") {
-            let close = format!("</{name}");
-            let lower = text[pos..].to_ascii_lowercase();
-            let rel = lower
-                .find(&close)
+            let close_pos = find_html_close_tag(text, pos, &name)
                 .ok_or_else(|| format!("HTML: незакрытый тег {name}"))?;
-            let gt = text[pos + rel..]
+            let gt = text[close_pos..]
                 .find('>')
-                .map(|o| pos + rel + o)
+                .map(|o| close_pos + o)
                 .ok_or_else(|| format!("HTML: незакрытый тег {name}"))?;
-            out.push_str(&text[pos..gt]);
+            out.push_str(&text[pos..close_pos]);
             out.push_str("</");
             out.push_str(&name);
             out.push('>');
@@ -2268,6 +2473,30 @@ fn canonicalize_html_document(raw: &[u8]) -> Result<Vec<u8>, String> {
     bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
     bytes.extend_from_slice(out.as_bytes());
     Ok(bytes)
+}
+
+/// Ищет `</{name}` без учёта ASCII-регистра за один проход по байтам,
+/// не копируя и не lower-case-я остаток документа.
+fn find_html_close_tag(text: &str, from: usize, name: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let name = name.as_bytes();
+    if name.is_empty() {
+        return None;
+    }
+    let mut i = from;
+    while i + 2 + name.len() <= bytes.len() {
+        if bytes[i] == b'<'
+            && bytes[i + 1] == b'/'
+            && bytes[i + 2..i + 2 + name.len()]
+                .iter()
+                .zip(name)
+                .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 fn split_html_tag_name(inner: &str) -> (&str, &str) {
@@ -3612,5 +3841,45 @@ mod tests {
                 assert_eq!(parse_brace(&g.data), parse_brace(o), "запись {}", g.name);
             }
         }
+    }
+
+    #[test]
+    fn html_script_style_canonicalization_is_linear() {
+        // M3: поиск закрывающего тега script/style не должен делать
+        // O(k*n) lowercase всего остатка документа.
+        let mut html = String::from("<html><body>");
+        for i in 0..8000 {
+            html.push_str(&format!(
+                "<SCRIPT>var x{i} = '<b>';</ScRiPt><style>.a{i} {{ color: #fff; }}</STYLE>"
+            ));
+        }
+        html.push_str("</body></html>");
+        let start = std::time::Instant::now();
+        let out = canonicalize_html_document(html.as_bytes()).unwrap();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "HTML-канонизация квадратична: {elapsed:?}"
+        );
+        let text = std::str::from_utf8(&out[3..]).unwrap();
+        assert!(text.starts_with("<html><body>"), "{text:.80}");
+        assert!(!text.contains("<SCRIPT"), "<SCRIPT должен быть lower-case");
+        assert!(
+            !text.contains("</ScRiPt"),
+            "закрывающий тег должен быть lower-case"
+        );
+        assert!(text.contains("<script>var x0 = '<b>';</script>"));
+        assert!(text.contains("<style>.a0 { color: #fff; }</style>"));
+        assert!(text.ends_with("</body></html>"));
+        // Контроль: незакрытый script — ошибка fail-closed.
+        let err = canonicalize_html_document(b"<script>x").unwrap_err();
+        assert!(err.contains("незакрытый тег script"), "{err}");
+        // Контроль: обычный документ с комментарием и декларацией не изменился.
+        let basic =
+            canonicalize_html_document(b"<!DOCTYPE html><!-- c --><p class=\"A\">x</p>").unwrap();
+        assert_eq!(
+            std::str::from_utf8(&basic[3..]).unwrap(),
+            "<!DOCTYPE html><!-- c --><p class=\"A\">x</p>"
+        );
     }
 }
