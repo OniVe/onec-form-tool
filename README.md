@@ -204,8 +204,17 @@ src/epf/<Имя>/
 
 ### Что поддерживается
 
-- `ExternalDataProcessor` (EPF) и `ExternalReport` (ERF), включая реквизиты
-  отчёта и пустой `MainDataCompositionSchema`;
+- `ExternalDataProcessor` (EPF) и `ExternalReport` (ERF): корневые свойства
+  `Name`, `Synonym`, `Comment`, `DefaultForm`, `AuxiliaryForm`; у ERF —
+  `MainDataCompositionSchema` ссылкой `ExternalReport.<Имя>.Template.<Макет>`
+  на шаблон вида `DataCompositionSchema`;
+- дочерние объекты метаданных: `Attribute` (реквизиты типов строка/число/
+  дата/булево, инлайн в заголовке объекта), `TabularSection` с вложенными
+  `Attribute` (требуются `GeneratedType` `TabularSection` и
+  `TabularSectionRow` в `InternalInfo`), `Template` видов `TextDocument`,
+  `BinaryData`, `SpreadsheetDocument` (сборка бинарного MXL `MOXCEL`) и
+  `DataCompositionSchema` (исходный XML с BOM; у ERF — в `copyinfo`, если
+  указан в `MainDataCompositionSchema`);
 - управляемые формы 4/49, 4/50, 4/59: реквизиты (примитивные и ссылочные через
   `--config`, табличные значения, `DynamicList`), команды, параметры, события,
   свойства заголовка формы, модули в CRLF (UTF-8 BOM у модуля объекта);
@@ -219,9 +228,30 @@ src/epf/<Имя>/
 ### Ограничения
 
 - Неподдерживаемые конструкции завершают сборку понятной ошибкой, а не
-  игнорируются: непустой `MainDataCompositionSchema` и макеты отчёта, обычные
-  формы, `AuxiliaryForm`, дочерние объекты кроме `Form`, макеты и табличные
-  документы, `StandardCommand.*` в метаданных.
+  игнорируются: обычные формы (`FormType Ordinary`), `Command` и
+  `StandardCommand` (платформа не считает их подчинёнными
+  `ExternalDataProcessor`/`ExternalReport`), вариант ERF с
+  `Ext/MainDataCompositionSchema.xml`, неизвестные дочерние объекты,
+  отвергнутые платформой свойства корня (`IncludeHelpInContents`,
+  `ExtendedPresentation`, `Explanation`, `UsePurposes`,
+  `UseStandardCommands`), неизвестные/непроверенные свойства реквизитов и
+  табличных частей (включая `TabularSection.Use`), неизвестные типы
+  реквизитов (поддержаны только `S`/`N`/`D`/`B` в вариантах из oracle-проб).
+- Для `Template` вида `SpreadsheetDocument` поддержано подмножество XML
+  `Template.xml` (языки, колонки, строки/ячейки с простыми значениями и
+  параметрами, форматы, шрифт `Absolute`/`StyleItem style:NormalTextFont`,
+  именованные области `NamedItemCells`); неизвестные элементы и форматы
+  завершают сборку ошибкой fail-closed.
+- Для `Template` вида `DataCompositionSchema` инструмент записывает исходный
+  XML (UTF-8 BOM) в `<uuid>.0`; платформа 8.3.20.2257 в golden упаковывает
+  его во внутренний трёхчастный конверт (`SchemaFile`/`Settings`), поэтому
+  побайтная/структурная эквивалентность этого payload платформе не заявлена.
+- `Attribute` и `TabularSection` кодируются по эталонным сборкам 8.3.20.2257
+  для наблюдавшихся значений свойств (по умолчанию); богатые свойства
+  (форматы, выбор, связи, `FillChecking` и т.п.) отвергаются fail-closed.
+- Отсутствие `GeneratedType category="Object"` принимается как платформой:
+  `TypeId`/`ValueId` генерируются случайно (как UUID `versions`), поэтому
+  байты `.epf/.erf` недетерминированы и в этом случае.
 - Ряд структурных свойств и панелей (в т.ч. в 4/59, 8.5.1 и 8.5.4)
   отвергается fail-closed; неподдерживаемый тип свойства — ошибка.
 - В 8.5.1/8.5.4 значения `WindowViewMode` `InMainWindow`/`InDialogWindow`
@@ -232,8 +262,9 @@ src/epf/<Имя>/
 - В 4/59 явные `RowActionsPanel`/`SelectedItemsActionsPanel` и непустой
   `PredefinedChildItems` отвергаются (XML-загрузчик платформы их отбрасывает);
   автоматически создаваемые панели поддержаны.
-- Байты `.epf` могут отличаться между запусками из-за timestamp контейнера и
-  генерируемых UUID в записи `versions` (`src/epf.rs`); сравнивайте
+- Байты `.epf` могут отличаться между запусками из-за timestamp контейнера,
+  генерируемых UUID в записи `versions` и случайных `TypeId`/`ValueId` при
+  отсутствии `GeneratedType category="Object"` (`src/epf.rs`); сравнивайте
   структуру, а не байты (golden-тесты игнорируют UUID `versions`).
 - Глубина вложенности исходного XML и скобочного формата ограничена 512
   уровнями; превышение — ошибка парсинга без переполнения стека.

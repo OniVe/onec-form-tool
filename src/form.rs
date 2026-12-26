@@ -538,6 +538,21 @@ pub fn build_form(
         }
     }
     let value_list_columns = collect_used_value_list_columns(&root, &attrs);
+    // Платформа добавляет report-bag только к формам отчёта, размеченным
+    // отчётными свойствами; обычная управляемая форма (например,
+    // вспомогательная форма отчёта без ReportFormType) кодируется как форма
+    // обработки.
+    let report_form_layout = is_report
+        && [
+            "ReportFormType",
+            "AutoShowState",
+            "ReportResultViewMode",
+            "ReportResult",
+            "DetailsData",
+            "VariantAppearance",
+        ]
+        .iter()
+        .any(|tag| root.child(tag).is_some());
     let commands = collect_commands(&root);
     let mut items = HashMap::new();
     let mut max_id: i64 = 0;
@@ -566,7 +581,7 @@ pub fn build_form(
         metadata_refs: RefCell::new(Vec::new()),
         linked_columns: RefCell::new(Vec::new()),
         type_refs: RefCell::new(Vec::new()),
-        is_report,
+        is_report: report_form_layout,
         file_uuid: file_uuid.to_string(),
         owner_name: owner_name.to_string(),
     };

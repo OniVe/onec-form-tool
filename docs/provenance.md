@@ -28,6 +28,7 @@ Apache-2.0 ([LICENSE-MIT](../LICENSE-MIT), [LICENSE-APACHE](../LICENSE-APACHE)).
 | `tests/fixtures/platform-8.3.20-v1.v8fb` | 8.3.20.2257 | прежняя сборка `.v8fb` v1 (до перехода на v2) | сохранена из прежней сборки | test-only фикстура совместимости чтения v1 |
 | `tests/fixtures/platform-range-8.3.20-8.5.v8fb` | 8.3.20.2257, 8.3.21.1895, 8.3.22.2557, 8.3.23, 8.3.27, 8.5.1.1664, 8.5.4.2072 | `data/*` и каталоги `platform_logform_catalog*.json` | `bundle-build --range-85 --data data --catalog tools/platform_logform_catalog.json --out tests/fixtures/platform-range-8.3.20-8.5.v8fb` | test-only combined-бандл (`>=8.3.20,<8.6`), в `bundles.json` не входит |
 | `tests/fixtures/*.epf`, `tests/fixtures/*.erf` (golden) | 8.3.20.2257, 8.3.21.1895, 8.3.22.2557, 8.3.23, 8.3.27, 8.5.1.1664, 8.5.4.2072 | пробные исходники `Oracle*.xml` собраны платформой 1С | сборка платформой (`/LoadExternalDataProcessorOrReportFromFiles`) | golden-сборки для структурного сравнения |
+| `tests/fixtures/OracleMeta*.xml` + каталоги `OracleMeta*/` и golden `OracleMeta*.epf/.erf` | 8.3.20.2257-r10 | синтетические кейсы task-159 (`epf_attr`, `epf_attrs_types`, `epf_ts_gen`, `epf_ts_gen_dp`, `epf_tpl_text/bin/mxl`, `epf_aux_form`, `erf_attr`, `erf_ts_gen`, `erf_aux_form`, `erf_dcs_tpl`) | сборка платформой (`/LoadExternalDataProcessorOrReportFromFiles`) | golden-сборки метаданных EPF/ERF (фаза A): реквизиты, табличные части, макеты, AuxiliaryForm, ERF DCS |
 
 ## SHA-256 бандлов
 

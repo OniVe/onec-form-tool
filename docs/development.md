@@ -36,6 +36,8 @@
 - `src/form.rs` — сборка управляемых форм 4/49, 4/50 и 4/59, oracle-кодеки,
   валидация noop-свойств;
 - `src/epf.rs` — чтение метаданных EPF/ERF и сборка контейнера;
+- `src/mxl.rs` — сборка бинарного макета MXL (`MOXCEL`) из `Template.xml`
+  табличного документа (подмножество фазы A, fail-closed);
 - `src/container.rs` — 32-битный контейнер 1С и raw-deflate записей;
 - `src/xml.rs` — DOM-обёртка над `roxmltree`;
 - `src/brace.rs` — скобочный формат 1С (`{...}`), парсер и писатель;
@@ -377,6 +379,65 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
 `tests/fixtures/Oracle851Features.xml` и собранный 8.5.1.1664
 `tests/fixtures/Oracle851Features.epf` (7353 байт, sha256
 `d84409f9dd11bcba83f3226f73f3cee9a31a10dd35903f673d56be9e6acb2d98`).
+
+## Метаданные EPF/ERF (фаза A)
+
+- Корень: `Name`, `Synonym`, `Comment`, `DefaultForm`, `AuxiliaryForm`
+  (`inner4`: EPF idx 6, ERF idx 11; ссылка `...Form.<Имя>` резолвится в UUID
+  формы); у ERF `MainDataCompositionSchema` — только непустая ссылка
+  `ExternalReport.<Имя>.Template.<Макет>` на `Template` вида
+  `DataCompositionSchema` (UUID в `inner4[5]`, пара шаблона добавляется в
+  `copyinfo`; вариант `Ext/MainDataCompositionSchema.xml` отвергается).
+  Отвергнутые платформой свойства (`IncludeHelpInContents`,
+  `ExtendedPresentation`, `Explanation`, `UsePurposes`,
+  `UseStandardCommands`) и неизвестные свойства корня — ошибка fail-closed;
+  пустые ERF `DefaultSettingsForm`/`AuxiliarySettingsForm`/
+  `DefaultVariantForm`/`VariantsStorage`/`SettingsStorage` игнорируются, как
+  платформой.
+- `ChildObjects`: `Form` (управляемые формы), `Attribute` (инлайн в заголовке
+  объекта; группы EPF `ec6bb5e5-...`, ERF `7e7123e0-...`; типы `xs:string` →
+  `S`, `xs:decimal` → `N`, `xs:dateTime` → `D`, `xs:boolean` → `B`),
+  `TabularSection` (инлайн; нужны `GeneratedType` `TabularSection` и
+  `TabularSectionRow`; группы EPF `2bcef0d1-...` + `5d24a9d1-...`, ERF
+  `b077d780-...` + `c339c860-...`; свойство `Use` запрещено), `Template`
+  (`TextDocument`=4, `BinaryData`=1, `SpreadsheetDocument`=0,
+  `DataCompositionSchema`=6; записи `<uuid>` и `<uuid>.0`, имена в
+  `versions`; обычные макеты в `copyinfo` не входят). `Command` и
+  `StandardCommand` отвергаются («не является подчинённым»), как и неизвестные
+  дочерние объекты.
+- `Template` payload: `TextDocument` — raw-байты `Template.txt`;
+  `BinaryData` — скобочный `{1,{#base64:...}}` из `Template.bin`;
+  `SpreadsheetDocument` — бинарный MXL (`MOXCEL\0` + версия `8,1,11` + BOM +
+  скобочный документ), собираемый `src/mxl.rs` из `Template.xml`
+  (поддержано подмножество: языки, колонки, строки/ячейки с `f`/`parameter`/
+  `detailParameter`/`tl`/`v`/`d`/`r`, форматы, шрифты
+  `Absolute`/`StyleItem style:NormalTextFont`, `NamedItemCells`; неизвестные
+  элементы отвергаются); `DataCompositionSchema` — исходный XML с UTF-8 BOM
+  (платформа в golden упаковывает его во внутренний трёхчастный конверт —
+  см. ограничения README).
+- `InternalInfo`: дублирующийся `GeneratedType category="Object"` — ошибка;
+  отсутствие — платформа генерирует случайные `TypeId`/`ValueId` (инструмент
+  делает то же через `gen_uuid`, поэтому байты недетерминированы); лишние
+  `GeneratedType` других категорий игнорируются (платформа пишет
+  предупреждение).
+- В `src/form.rs` report-bag добавляется только формам отчёта с отчётными
+  свойствами (`ReportFormType` и т.п.): вспомогательная форма ERF без них
+  кодируется как обычная управляемая форма (сверено с golden 8.3.20.2257).
+- Golden-фикстуры `tests/fixtures/OracleMeta*.xml` + каталоги и
+  `OracleMeta*.epf/.erf` собраны платформой 8.3.20.2257-r10 (исходные кейсы
+  `epf_attr`, `epf_attrs_types`, `epf_ts_gen`, `epf_ts_gen_dp`,
+  `epf_tpl_text/bin/mxl`, `epf_aux_form`, `erf_attr`, `erf_ts_gen`,
+  `erf_aux_form`, `erf_dcs_tpl`). Тест
+  `builds_meta_fixtures_equivalent_to_golden_8320` сверяет структуру
+  root/header/entries/versions (volatile UUID `versions` игнорируются),
+  MXL/текст/BinaryData — побайтно; для DCS сверяется наличие XML в `.0` и
+  метаданные. Тест `meta_fixtures_build_on_profiles_851_and_854` проверяет
+  сборку и совпадение root-заголовка метаданных на 8.5.1/8.5.4 (формы 4/59
+  отличаются раскладкой, поэтому их form0 не сравнивается с 4/49 golden).
+  Негативные тесты покрывают Command/StandardCommand, отвергнутые свойства
+  корня, неизвестные типы/свойства реквизитов, `TabularSection` без
+  `InternalInfo` и с `Use`, дубль/отсутствие Object `GeneratedType` и
+  `Ext/MainDataCompositionSchema.xml`.
 
 ## Тестирование и golden-фикстуры
 
