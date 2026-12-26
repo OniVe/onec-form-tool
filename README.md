@@ -306,12 +306,17 @@ src/epf/<Имя>/
   конечное число, `xs:boolean` — только `true`/`false`, `protection` —
   только `true`/`false`, высота шрифта — конечное число
   `0 < height <= 4096`; повторы `languageSettings`, `templateMode`,
-  `defaultFormatIndex`, `height` отвергаются. Для строк `rowsItem`:
+  `defaultFormatIndex`, `height` и вложенных полей (`currentLanguage`/
+  `defaultLanguage`, `<row>`, `columns`, `namedItem`, `cell`) отвергаются;
+  `xs:dateTime` проверяется на полный формат и диапазоны (включая
+  MXL-ячейки). Для строк `rowsItem`:
   `indexTo >= index`, `index`/`indexTo` не больше 1 000 000, суммарное
   число строк после разворачивания диапазонов — не больше 65 536;
   превышение — ошибка fail-closed до цикла/аллокации.
 - Имена форм, макетов, языков HTML-страниц, объектов `--config` и
-  ссылочных типов должны быть одиночным компонентом пути (непустые, не
+  ссылочных типов, а также ссылок layout формы (`metadata`, `ChoiceForm`,
+  `cfg:`-типов, `CommonCommand`) в `--config` должны быть одиночным
+  компонентом пути (непустые, не
   `.`/`..`, без `/`, `\`, `:`, управляющих символов и абсолютных путей);
   итоговый путь проверяется на нахождение внутри каталога исходника или
   `--config`. Дубли контейнеров `Properties`/`InternalInfo`/`ChildObjects`
@@ -319,8 +324,10 @@ src/epf/<Имя>/
   конечные числа; даты `xs:dateTime` проверяются на диапазоны
   (месяц/день/високосность/время); `DefaultForm`/`AuxiliaryForm` требуют
   полный формат вида `ExternalDataProcessor.<Имя>.Form.<Форма>` (или
-  `ExternalReport`) с точным совпадением имени; дубли `ChoiceParameters` и
-  `GeneratedType category="Ref"` в `--config` отвергаются.
+  `ExternalReport`) с точным совпадением имени; `ChoiceForm` принимает
+  также `<Вид>.<Имя>.Form.<Форма>` формы конфигурации через `--config`;
+  дубли `ChoiceParameters` и `GeneratedType category="Ref"` в `--config`
+  отвергаются.
 - Для `Template` вида `DataCompositionSchema` инструмент записывает исходный
   XML (UTF-8 BOM) в `<uuid>.0`; платформа в golden упаковывает его во
   внутренний трёхчастный конверт (`SchemaFile`/`Settings`), который

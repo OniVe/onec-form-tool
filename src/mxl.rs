@@ -271,18 +271,39 @@ fn parse_document(root: &XNode, doc: &mut Doc) -> Result<(), String> {
 }
 
 fn parse_language_settings(el: &XNode, doc: &mut Doc) -> Result<(), String> {
+    let mut seen_current = false;
+    let mut seen_default = false;
     for ch in &el.children {
         match ch.local.as_str() {
-            "currentLanguage" => doc.current_lang = Some(text(ch)),
-            "defaultLanguage" => doc.default_lang = Some(text(ch)),
+            "currentLanguage" => {
+                if seen_current {
+                    return Err("languageSettings.currentLanguage указан дважды".into());
+                }
+                seen_current = true;
+                doc.current_lang = Some(text(ch));
+            }
+            "defaultLanguage" => {
+                if seen_default {
+                    return Err("languageSettings.defaultLanguage указан дважды".into());
+                }
+                seen_default = true;
+                doc.default_lang = Some(text(ch));
+            }
             "languageInfo" => {
                 let id = opt_text(ch, "id")?.unwrap_or_default();
                 let code = opt_text(ch, "code")?.unwrap_or_default();
                 let description = opt_text(ch, "description")?.unwrap_or_default();
+                let mut seen = std::collections::HashSet::new();
                 for c in &ch.children {
                     if !matches!(c.local.as_str(), "id" | "code" | "description") {
                         return Err(format!(
                             "languageSettings.languageInfo: элемент <{}> не поддержан",
+                            c.local
+                        ));
+                    }
+                    if !seen.insert(c.local.clone()) {
+                        return Err(format!(
+                            "languageSettings.languageInfo.{} указан дважды",
                             c.local
                         ));
                     }
@@ -301,22 +322,62 @@ fn parse_language_settings(el: &XNode, doc: &mut Doc) -> Result<(), String> {
 
 fn parse_columns(el: &XNode) -> Result<ColumnSet, String> {
     let mut cs = ColumnSet::default();
+    let mut seen_size = false;
+    let mut seen_id = false;
+    let mut seen_format_index = false;
     for ch in &el.children {
         match ch.local.as_str() {
-            "size" => cs.size = parse_usize(&text(ch), "columns.size")?,
+            "size" => {
+                if seen_size {
+                    return Err("columns.size указан дважды".into());
+                }
+                seen_size = true;
+                cs.size = parse_usize(&text(ch), "columns.size")?;
+            }
             "id" => {
+                if seen_id {
+                    return Err("columns.id указан дважды".into());
+                }
+                seen_id = true;
                 let v = text(ch);
                 if !v.is_empty() {
                     cs.id = Some(v);
                 }
             }
             "formatIndex" => {
+                if seen_format_index {
+                    return Err("columns.formatIndex указан дважды".into());
+                }
+                seen_format_index = true;
                 let v = parse_usize(&text(ch), "columns.formatIndex")?;
                 if v != 0 {
                     cs.format_index = Some(v);
                 }
             }
             "columnsItem" => {
+                let mut seen_index = false;
+                let mut seen_column = false;
+                for c in &ch.children {
+                    match c.local.as_str() {
+                        "index" => {
+                            if seen_index {
+                                return Err("columns.columnsItem.index указан дважды".into());
+                            }
+                            seen_index = true;
+                        }
+                        "column" => {
+                            if seen_column {
+                                return Err("columns.columnsItem.column указан дважды".into());
+                            }
+                            seen_column = true;
+                        }
+                        other => {
+                            return Err(format!(
+                                "columns.columnsItem: элемент <{other}> не поддержан"
+                            ));
+                        }
+                    }
+                }
                 let index = ch
                     .child("index")
                     .ok_or_else(|| "columns.columnsItem: нет index".to_string())
@@ -324,18 +385,7 @@ fn parse_columns(el: &XNode) -> Result<ColumnSet, String> {
                 let col = ch
                     .child("column")
                     .ok_or("columns.columnsItem: нет column")?;
-                let fi = opt_text(col, "formatIndex")?
-                    .map(|s| parse_usize(&s, "column.formatIndex"))
-                    .transpose()?
-                    .unwrap_or(0);
-                for c in &ch.children {
-                    if !matches!(c.local.as_str(), "index" | "column") {
-                        return Err(format!(
-                            "columns.columnsItem: элемент <{}> не поддержан",
-                            c.local
-                        ));
-                    }
-                }
+                let mut seen_col_format = false;
                 for c in &col.children {
                     if c.local != "formatIndex" {
                         return Err(format!(
@@ -343,7 +393,15 @@ fn parse_columns(el: &XNode) -> Result<ColumnSet, String> {
                             c.local
                         ));
                     }
+                    if seen_col_format {
+                        return Err("columns.columnsItem.column.formatIndex указан дважды".into());
+                    }
+                    seen_col_format = true;
                 }
+                let fi = opt_text(col, "formatIndex")?
+                    .map(|s| parse_usize(&s, "column.formatIndex"))
+                    .transpose()?
+                    .unwrap_or(0);
                 cs.columns.push((index, fi));
             }
             other => {
@@ -370,6 +428,7 @@ fn parse_row_item(el: &XNode) -> Result<Row, String> {
     }
     row.index = index;
     let mut seen_index = false;
+    let mut seen_row = false;
     for ch in &el.children {
         match ch.local.as_str() {
             "index" => {
@@ -393,7 +452,13 @@ fn parse_row_item(el: &XNode) -> Result<Row, String> {
                 }
                 row.index_to = Some(to);
             }
-            "row" => parse_row(ch, &mut row)?,
+            "row" => {
+                if seen_row {
+                    return Err("rowsItem.row указан дважды".into());
+                }
+                seen_row = true;
+                parse_row(ch, &mut row)?;
+            }
             other => {
                 return Err(format!(
                     "rowsItem: элемент <{other}> не поддержан (fail-closed)"
@@ -406,17 +471,57 @@ fn parse_row_item(el: &XNode) -> Result<Row, String> {
 
 fn parse_row(el: &XNode, row: &mut Row) -> Result<(), String> {
     let mut prev_col: i64 = -1;
+    let mut seen_columns_id = false;
+    let mut seen_format_index = false;
+    let mut seen_empty = false;
     for ch in &el.children {
         match ch.local.as_str() {
             "columnsID" => {
+                if seen_columns_id {
+                    return Err("row.columnsID указан дважды".into());
+                }
+                seen_columns_id = true;
                 let v = text(ch);
                 if !v.is_empty() {
                     row.columns_id = Some(v);
                 }
             }
-            "formatIndex" => row.f = parse_usize(&text(ch), "row.formatIndex")?,
-            "empty" => row.empty = parse_bool(&text(ch), "row.empty")?,
+            "formatIndex" => {
+                if seen_format_index {
+                    return Err("row.formatIndex указан дважды".into());
+                }
+                seen_format_index = true;
+                row.f = parse_usize(&text(ch), "row.formatIndex")?;
+            }
+            "empty" => {
+                if seen_empty {
+                    return Err("row.empty указан дважды".into());
+                }
+                seen_empty = true;
+                row.empty = parse_bool(&text(ch), "row.empty")?;
+            }
             "c" => {
+                let mut seen_i = false;
+                let mut seen_c = false;
+                for c in &ch.children {
+                    match c.local.as_str() {
+                        "i" => {
+                            if seen_i {
+                                return Err("row.c.i указан дважды".into());
+                            }
+                            seen_i = true;
+                        }
+                        "c" => {
+                            if seen_c {
+                                return Err("row.c.c указан дважды".into());
+                            }
+                            seen_c = true;
+                        }
+                        other => {
+                            return Err(format!("row.c: элемент <{other}> не поддержан"));
+                        }
+                    }
+                }
                 let col = match ch.child("i") {
                     Some(i) => parse_int(&text(i), "c.i")?,
                     None => prev_col + 1,
@@ -429,11 +534,6 @@ fn parse_row(el: &XNode, row: &mut Row) -> Result<(), String> {
                     Some(content) => parse_cell(content)?,
                     None => Cell::default(),
                 };
-                for c in &ch.children {
-                    if !matches!(c.local.as_str(), "i" | "c") {
-                        return Err(format!("row.c: элемент <{}> не поддержан", c.local));
-                    }
-                }
                 row.cells.push((col as usize, cell));
             }
             other => {
@@ -452,9 +552,13 @@ fn parse_ml(el: &XNode, what: &str) -> Result<Vec<(String, String)>, String> {
         }
         let lang = opt_text(item, "lang")?.unwrap_or_default();
         let content = opt_text(item, "content")?.unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
         for c in &item.children {
             if !matches!(c.local.as_str(), "lang" | "content") {
                 return Err(format!("{what}.item: элемент <{}> не поддержан", c.local));
+            }
+            if !seen.insert(c.local.clone()) {
+                return Err(format!("{what}.item.{} указан дважды", c.local));
             }
         }
         out.push((lang, content));
@@ -496,12 +600,7 @@ fn parse_typed(el: &XNode, what: &str) -> Result<CellValue, String> {
             }
         }
         "xs:dateTime" => {
-            let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
-            if digits.len() != 14 {
-                return Err(format!(
-                    "{what}: xs:dateTime '{raw}' не в формате ГГГГ-ММ-ДДTЧЧ:ММ:СС"
-                ));
-            }
+            let digits = crate::epf::parse_datetime_digits(&raw, what)?;
             Ok(CellValue::Typed("D".into(), digits))
         }
         other => Err(format!("{what}: xsi:type '{other}' не поддержан")),
@@ -510,7 +609,11 @@ fn parse_typed(el: &XNode, what: &str) -> Result<CellValue, String> {
 
 fn parse_cell(el: &XNode) -> Result<Cell, String> {
     let mut cell = Cell::default();
+    let mut seen = std::collections::HashSet::new();
     for ch in &el.children {
+        if !seen.insert(ch.local.clone()) {
+            return Err(format!("cell.{} указан дважды (fail-closed)", ch.local));
+        }
         match ch.local.as_str() {
             "f" => cell.f = parse_usize(&text(ch), "cell.f")?,
             "parameter" => cell.parameter = Some(ch.deep_text()),
@@ -550,11 +653,27 @@ fn parse_named_item(el: &XNode) -> Result<NamedItem, String> {
         end_column: -1,
         ..NamedItem::default()
     };
+    let mut seen_name = false;
+    let mut seen_area = false;
     for ch in &el.children {
         match ch.local.as_str() {
-            "name" => item.name = text(ch),
+            "name" => {
+                if seen_name {
+                    return Err("namedItem.name указан дважды".into());
+                }
+                seen_name = true;
+                item.name = text(ch);
+            }
             "area" => {
+                if seen_area {
+                    return Err("namedItem.area указан дважды".into());
+                }
+                seen_area = true;
+                let mut seen = std::collections::HashSet::new();
                 for a in &ch.children {
+                    if !seen.insert(a.local.clone()) {
+                        return Err(format!("namedItem.area.{} указан дважды", a.local));
+                    }
                     match a.local.as_str() {
                         "type" => {
                             item.area_type = match text(a).as_str() {
@@ -686,6 +805,9 @@ fn parse_format(el: &XNode) -> Result<FormatDef, String> {
     for ch in &el.children {
         match ch.local.as_str() {
             "mask" => {
+                if fmt.mask_present {
+                    return Err("format.mask указан дважды".into());
+                }
                 if !ch.children.is_empty() || !ch.deep_text_trim().is_empty() {
                     return Err("format.mask: непустая маска не поддержана".into());
                 }

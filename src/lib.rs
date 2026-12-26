@@ -9,4 +9,5 @@ pub mod epf;
 pub mod form;
 pub mod mcp;
 pub mod mxl;
+pub(crate) mod pathsafe;
 pub mod xml;

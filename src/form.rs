@@ -2,6 +2,7 @@
 
 use crate::brace::{self, Node};
 use crate::bundle::{FormLayoutCodec, FormPath, OracleProp, PathSeg, PlatformProfile, PropSpec};
+use crate::pathsafe::{checked_join, validate_path_name};
 use crate::xml::{self, XNode};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -3088,7 +3089,10 @@ impl<'a> Builder<'a> {
                 self.desc.name
             )
         })?;
-        let path = root.join(folder).join(format!("{name}.xml"));
+        let what = format!("форма {}: метаданные '{full_name}'", self.desc.name);
+        validate_path_name(name, &what)?;
+        let type_file = format!("{name}.xml");
+        let path = checked_join(root, &[folder, &type_file], &what)?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut text =
             String::from_utf8(bytes).map_err(|e| format!("{}: не UTF-8: {e}", path.display()))?;
@@ -3166,11 +3170,11 @@ impl<'a> Builder<'a> {
                         self.desc.name
                     )
                 })?;
-                let path = root
-                    .join(folder)
-                    .join(name)
-                    .join("Forms")
-                    .join(format!("{form}.xml"));
+                let what = format!("форма {}: ссылка '{text}'", self.desc.name);
+                validate_path_name(name, &what)?;
+                validate_path_name(form, &what)?;
+                let form_file = format!("{form}.xml");
+                let path = checked_join(root, &[folder, name, "Forms", &form_file], &what)?;
                 let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 let mut xml_text = String::from_utf8(bytes)
                     .map_err(|e| format!("{}: не UTF-8: {e}", path.display()))?;
@@ -3491,7 +3495,10 @@ impl<'a> Builder<'a> {
                 self.desc.name
             )
         })?;
-        let path = root.join(folder).join(format!("{name}.xml"));
+        let what = format!("форма {}: тип '{type_name}'", self.desc.name);
+        validate_path_name(name, &what)?;
+        let type_file = format!("{name}.xml");
+        let path = checked_join(root, &[folder, &type_file], &what)?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut xml_text =
             String::from_utf8(bytes).map_err(|e| format!("{}: не UTF-8: {e}", path.display()))?;
@@ -3884,7 +3891,10 @@ impl<'a> Builder<'a> {
                     self.desc.name
                 )
             })?;
-            let path = root.join("CommonCommands").join(format!("{name}.xml"));
+            let what = format!("форма {}: команда '{text}'", self.desc.name);
+            validate_path_name(name, &what)?;
+            let cmd_file = format!("{name}.xml");
+            let path = checked_join(root, &["CommonCommands", &cmd_file], &what)?;
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let mut xml_text = String::from_utf8(bytes)
                 .map_err(|e| format!("{}: не UTF-8: {e}", path.display()))?;

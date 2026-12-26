@@ -1243,3 +1243,231 @@ fn phasec_rejects_bad_metadata_values_dates_refs_and_duplicates() {
         "{err}"
     );
 }
+
+#[test]
+fn phasec_validates_mxl_datetime_values() {
+    // G1/M9: xs:dateTime в MXL-ячейке — полный формат и диапазоны.
+    for bad in [
+        "9999-99-99T99:99:99",
+        "2023-02-29T00:00:00",
+        "2024-13-01T00:00:00",
+        "2024-00-10T00:00:00",
+        "2024-01-01T24:00:00",
+        "2024-01-01T00:60:00",
+        "2024-01-01T00:00:60",
+        "0000-01-01T00:00:00",
+        "2024-02-29 23:59:59",
+        "2024/02/29T23:59:59",
+        "2024-02-29T23-59-59",
+        "2024-02-29T23:59:59Z",
+        "2024-2-29T23:59:59",
+    ] {
+        let xml = mxl_cell_doc(&format!(r#"<v xsi:type="xs:dateTime">{bad}</v>"#));
+        let err = mxl::build_mxl_bytes(&xml).map(|_| ()).unwrap_err();
+        assert!(
+            err.contains("cell.v") && (err.contains("не в формате") || err.contains("недопустим")),
+            "{bad}: {err}"
+        );
+    }
+    // Контроль: валидные даты (включая 29.02 високосного) собираются.
+    for ok in [
+        "2024-02-29T23:59:59",
+        "0001-01-01T00:00:00",
+        "2000-02-29T12:34:56",
+    ] {
+        let xml = mxl_cell_doc(&format!(r#"<v xsi:type="xs:dateTime">{ok}</v>"#));
+        let built = mxl::build_mxl_bytes(&xml).unwrap();
+        assert!(built.starts_with(b"MOXCEL\0"), "{ok}");
+    }
+    // Остальные типы не сломаны (контроль).
+    let ok = mxl::build_mxl_bytes(&mxl_cell_doc(
+        r#"<v xsi:type="xs:string">2024-02-29T23:59:59</v>"#,
+    ))
+    .unwrap();
+    assert!(ok.starts_with(b"MOXCEL\0"));
+}
+
+#[test]
+fn phasec_rejects_negative_format_sizes_auxiliary_form_and_nested_mxl_duplicates() {
+    // G2/M10: отрицательные height/width формата MXL.
+    let err = mxl::build_mxl_bytes(&mxl_format_doc("<height>-1</height>"))
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        err.contains("format.height") && err.contains("диапазона"),
+        "{err}"
+    );
+    let err = mxl::build_mxl_bytes(&mxl_format_doc("<width>-5</width>"))
+        .map(|_| ())
+        .unwrap_err();
+    assert!(
+        err.contains("format.width") && err.contains("диапазона"),
+        "{err}"
+    );
+    let ok = mxl::build_mxl_bytes(&mxl_format_doc("<height>0</height><width>10</width>")).unwrap();
+    assert!(ok.starts_with(b"MOXCEL\0"));
+    // G2/M10: AuxiliaryForm — тот же полный формат и точный регистр.
+    for bad in [
+        "Произвольный.Префикс.Форма",
+        "ExternalDataProcessor.Другой.Form.Форма",
+        "ExternalDataProcessor.p_a_rich_safe.Form.форма",
+        "ExternalDataProcessor.p_a_rich_safe.Форма",
+    ] {
+        let err = build_edited_xml("p_a_rich_safe", |xml| {
+            replace_once(
+                xml,
+                "<AuxiliaryForm></AuxiliaryForm>",
+                &format!("<AuxiliaryForm>{bad}</AuxiliaryForm>"),
+            )
+        })
+        .unwrap_err();
+        assert!(err.contains("AuxiliaryForm"), "{bad}: {err}");
+    }
+    build_edited_xml("p_a_rich_safe", |xml| {
+        replace_once(
+            xml,
+            "<AuxiliaryForm></AuxiliaryForm>",
+            "<AuxiliaryForm>ExternalDataProcessor.p_a_rich_safe.Form.Форма</AuxiliaryForm>",
+        )
+    })
+    .unwrap();
+    // G2/M10: вложенные дубли MXL отвергаются fail-closed.
+    for (tag, body) in [
+        (
+            "currentLanguage",
+            "<languageSettings><currentLanguage>ru</currentLanguage><currentLanguage>en</currentLanguage></languageSettings>",
+        ),
+        (
+            "defaultLanguage",
+            "<languageSettings><defaultLanguage>ru</defaultLanguage><defaultLanguage>en</defaultLanguage></languageSettings>",
+        ),
+        ("row", "<rowsItem><index>0</index><row/><row/></rowsItem>"),
+        ("size", "<columns><size>1</size><size>2</size></columns>"),
+        ("id", "<columns><id>a</id><id>b</id></columns>"),
+        (
+            "formatIndex",
+            "<columns><formatIndex>0</formatIndex><formatIndex>1</formatIndex></columns>",
+        ),
+        (
+            "name",
+            r#"<namedItem xsi:type="NamedItemCells"><name>A</name><name>B</name></namedItem>"#,
+        ),
+        (
+            "area",
+            r#"<namedItem xsi:type="NamedItemCells"><name>A</name><area><type>Rows</type></area><area><type>Rows</type></area></namedItem>"#,
+        ),
+        (
+            "cell.f",
+            "<rowsItem><index>0</index><row><c><c><f>0</f><f>1</f></c></c></row></rowsItem>",
+        ),
+        (
+            "cell.v",
+            r#"<rowsItem><index>0</index><row><c><c><v xsi:type="xs:string">a</v><v xsi:type="xs:string">b</v></c></c></row></rowsItem>"#,
+        ),
+        (
+            "cell.r",
+            "<rowsItem><index>0</index><row><c><c><r>1</r><r>2</r></c></c></row></rowsItem>",
+        ),
+    ] {
+        let err = mxl::build_mxl_bytes(&mxl_doc(body))
+            .map(|_| ())
+            .unwrap_err();
+        assert!(err.contains(tag) && err.contains("дважды"), "{tag}: {err}");
+    }
+    // Контроль: язык, строка, колонки и ячейка без дублей собираются.
+    let ok = mxl::build_mxl_bytes(&mxl_doc(
+        r#"<languageSettings><currentLanguage>ru</currentLanguage><defaultLanguage>ru</defaultLanguage><languageInfo><id>ru</id><code>Русский</code><description>Русский</description></languageInfo></languageSettings><columns><size>1</size><id>c</id><formatIndex>1</formatIndex><columnsItem><index>0</index><column><formatIndex>1</formatIndex></column></columnsItem></columns><rowsItem><index>0</index><row><c><c><f>1</f><v xsi:type="xs:string">x</v></c></c></row></rowsItem><namedItem xsi:type="NamedItemCells"><name>A</name><area><type>Rows</type><beginRow>0</beginRow><endRow>0</endRow></area></namedItem><format><width>10</width></format>"#,
+    ))
+    .unwrap();
+    assert!(ok.starts_with(b"MOXCEL\0"));
+}
+
+fn build_edited_tree_with_cf(stem: &str, edit_dir: impl FnOnce(&Path)) -> Result<Vec<u8>, String> {
+    let dir = temp_dir(&format!("{stem}-cf"));
+    let dst_dir = dir.join(stem);
+    copy_dir_all(&fixture(stem), &dst_dir);
+    edit_dir(&dst_dir);
+    let xml_path = dir.join(format!("{stem}.xml"));
+    std::fs::copy(fixture(&format!("{stem}.xml")), &xml_path).unwrap();
+    let bundle = bundle_8320();
+    let res = epf::build_epf_bytes_with_config(&xml_path, Some(&fixture("cf")), &bundle);
+    let _ = std::fs::remove_dir_all(&dir);
+    res
+}
+
+#[test]
+fn phasec_rejects_path_like_refs_in_form_layout_config() {
+    // G3/M8: ссылки layout формы в --config проверяются так же, как в epf.rs.
+    // Контроль: легитимная форма с cf-ссылками (ChoiceForm, cfg-тип, CommonCommand)
+    // собирается как раньше.
+    build_edited_tree_with_cf("Oracle449Form", |_| {}).unwrap();
+    build_edited_tree_with_cf("Oracle449Features", |_| {}).unwrap();
+
+    // ChoiceForm 4-part: <Вид>.<Имя>.Form.<Форма> — разделитель в имени.
+    for bad in [
+        "Catalog.sub/evil.Form.ФормаВыбора",
+        "Catalog.C:\\evil.Form.ФормаВыбора",
+    ] {
+        let err = build_edited_tree_with_cf("Oracle449Form", |dir| {
+            let path = dir.join("Forms/Форма/Ext/Form.xml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = replace_once(
+                text,
+                "<ChoiceForm>Catalog.Склады.Form.ФормаВыбора</ChoiceForm>",
+                &format!("<ChoiceForm>{bad}</ChoiceForm>"),
+            );
+            std::fs::write(&path, text).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("ссылка") && err.contains("недопустимые символы"),
+            "{bad}: {err}"
+        );
+    }
+    // 2-part ссылка метаданных <Вид>.<Имя> -> resolve_metadata_uuid.
+    for bad in ["Catalog.sub/evil", "Catalog.C:\\evil"] {
+        let err = build_edited_tree_with_cf("Oracle449Form", |dir| {
+            let path = dir.join("Forms/Форма/Ext/Form.xml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = replace_once(
+                text,
+                "<ChoiceForm>Catalog.Склады.Form.ФормаВыбора</ChoiceForm>",
+                &format!("<ChoiceForm>{bad}</ChoiceForm>"),
+            );
+            std::fs::write(&path, text).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("метаданные") && err.contains("недопустимые символы"),
+            "{bad}: {err}"
+        );
+    }
+    // Тип конфигурации cfg:CatalogRef.<Имя> в атрибуте layout формы.
+    for bad in ["CatalogRef.sub/evil", "CatalogRef.C:\\evil"] {
+        let err = build_edited_tree_with_cf("Oracle449Features", |dir| {
+            let path = dir.join("Forms/Форма/Ext/Form.xml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = replace_once(text, "cfg:CatalogRef.Склады", &format!("cfg:{bad}"));
+            std::fs::write(&path, text).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("тип") && err.contains("недопустимые символы"),
+            "{bad}: {err}"
+        );
+    }
+    // CommonCommand.<Имя> в CommandInterface layout формы.
+    for bad in ["CommonCommand.../evil", "CommonCommand.C:\\evil"] {
+        let err = build_edited_tree_with_cf("Oracle449Features", |dir| {
+            let path = dir.join("Forms/Форма/Ext/Form.xml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let text = replace_once(text, "CommonCommand.АвтономнаяРабота", bad);
+            std::fs::write(&path, text).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("команда") && err.contains("недопустимые символы"),
+            "{bad}: {err}"
+        );
+    }
+}

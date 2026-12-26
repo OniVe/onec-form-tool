@@ -447,9 +447,12 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
   `Absolute`/`StyleItem style:NormalTextFont`, `NamedItemCells`; в 8.5.x
   `StyleItem` кодируется тегом 8, а цвета — `{4,3,{...},3}`; неизвестные
   элементы отвергаются; `xs:decimal`/`xs:boolean`/`protection` и высота
-  шрифта валидируются строго, `indexTo >= index` при пределах
+  шрифта валидируются строго, `xs:dateTime` проверяется на полный формат
+  и диапазоны (месяц/день/високосность/время), `indexTo >= index` при пределах
   `index`/`indexTo` <= 1 000 000 и сумме строк <= 65 536, дубли
-  `languageSettings`/`templateMode`/`defaultFormatIndex`/`height` —
+  `languageSettings`/`templateMode`/`defaultFormatIndex`/`height` и
+  вложенных полей (`currentLanguage`/`defaultLanguage`, `<row>`,
+  `columns`/`columnsItem`, `namedItem`/`area`, `cell`, `item` формата) —
   ошибка fail-closed); `DataCompositionAppearanceTemplate` — XML с BOM и
   CRLF (в 8.5 добавляется `xmlns:pal=...`); `DataCompositionSchema` —
   исходный XML с UTF-8 BOM (платформа в golden упаковывает его во внутренний
@@ -470,11 +473,16 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
   `TabularSection`, `Template` и `Form` — ошибка; имена из XML (форм,
   макетов, языка `<Page>`, объектов `--config`, ссылочных типов) —
   одиночный компонент пути с проверкой нахождения внутри каталога;
-  `DefaultForm`/`AuxiliaryForm` и `ChoiceForm` — полный формат
-  `<ExternalDataProcessor|ExternalReport>.<Имя>.Form.<Форма>` (точный
-  регистр); `MinValue`/`MaxValue` — конечные числа, даты `xs:dateTime` —
-  диапазоны месяца/дня/времени; дубли `ChoiceParameters` и атрибут `name`
-  в чужом пространстве имён — ошибка.
+  ссылки layout формы (`metadata`, `ChoiceForm`, `cfg:`-типы,
+  `CommonCommand`) в `--config` также проверяются как одиночные компоненты
+  пути (`validate_path_name`/`checked_join`); `DefaultForm`/`AuxiliaryForm`
+  — полный формат `<ExternalDataProcessor|ExternalReport>.<Имя>.Form.<Форма>`
+  (точный регистр); `ChoiceForm` — тот же формат для своей формы или
+  `<Вид>.<Имя>.Form.<Форма>` (форма конфигурации через `--config`, также с
+  проверкой имени); `MinValue`/`MaxValue` — конечные числа, даты
+  `xs:dateTime` (включая MXL-ячейки) — формат и диапазоны
+  месяца/дня/времени; дубли `ChoiceParameters` и атрибут `name` в чужом
+  пространстве имён — ошибка.
 - Свойства дескриптора формы (`Forms/<Имя>.xml`, управляемые и обычные
   формы): `FormType` обязателен (`Managed`/`Ordinary`); `IncludeHelpInContents`
   (строго `true`/`false`) кодируется в `class_body[2]` (`1`/`0`),
