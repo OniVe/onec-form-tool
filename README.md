@@ -122,9 +122,10 @@ onec-form-tool build Имя --bundle tests/fixtures/platform-8.3.20.v8fb
 src/epf/<Имя>.xml                     корневой XML ExternalDataProcessor/ExternalReport
 src/epf/<Имя>/
   Ext/ObjectModule.bsl                модуль объекта
-  Forms/<Форма>.xml                   описание формы
+  Forms/<Форма>.xml                   описание формы (FormType Managed/Ordinary)
   Forms/<Форма>/Ext/Form.xml          разметка управляемой формы
-  Forms/<Форма>/Ext/Form/Module.bsl   модуль формы
+  Forms/<Форма>/Ext/Form/Module.bsl   модуль управляемой формы
+  Forms/<Форма>/Ext/Form.bin          обычная форма: контейнер [form,module]
 ```
 
 ### Флаги
@@ -204,24 +205,148 @@ src/epf/<Имя>/
 
 ### Что поддерживается
 
-- `ExternalDataProcessor` (EPF) и `ExternalReport` (ERF), включая реквизиты
-  отчёта и пустой `MainDataCompositionSchema`;
+- `ExternalDataProcessor` (EPF) и `ExternalReport` (ERF): корневые свойства
+  `Name`, `Synonym`, `Comment`, `DefaultForm`, `AuxiliaryForm`; у ERF —
+  `MainDataCompositionSchema` ссылкой `ExternalReport.<Имя>.Template.<Макет>`
+  на шаблон вида `DataCompositionSchema`;
+- дочерние объекты метаданных: `Attribute` (инлайн в заголовке объекта;
+  типы `xs:string` с `Length`/`AllowedLength` `Variable`/`Fixed` и
+  `Length=0`, `xs:decimal` с `Digits`/`FractionDigits`/`AllowedSign`
+  `Any`/`Nonnegative`, `xs:dateTime` с `DateTime`/`Date`/`Time`,
+  `xs:boolean`, ссылочные `cfg:CatalogRef.*`/`DocumentRef.*`/`EnumRef.*`
+  через `--config` по `GeneratedType category="Ref"`, составные типы в
+  порядке платформы; свойства `Synonym`/`Comment`/`Format`/`EditFormat`/
+  `ToolTip`, `PasswordMode`, `MarkNegatives`, `Mask`, `MultiLine`,
+  `ExtendedEdit`, `MinValue`/`MaxValue` (`xsi:nil`, `xs:decimal`,
+  `xs:dateTime`), `FillChecking` `DontCheck`/`ShowError`,
+  `ChoiceFoldersAndItems` `Items`/`FoldersAndItems`, `ChoiceForm` (своя
+  форма или форма конфигурации через `--config`), `QuickChoice`
+  `DontUse`/`Use`/`Auto`, `CreateOnInput` `Auto`/`Use`,
+  `ChoiceHistoryOnInput` `Auto`/`DontUse`, `ChoiceParameters` (пусто или
+  `xr:DesignTimeRef` вида `Catalog|Document|Enum.<Имя>.EmptyRef`);
+  `Indexing`/`FullTextSearch`/`DataHistory` принимаются и игнорируются,
+  как платформой; ссылочные типы и свойства реквизитов добавляют пары в
+  `copyinfo`), `TabularSection` (свойства `Synonym`/`Comment`/`ToolTip`
+  и `FillChecking` `DontCheck`/`ShowError`; несколько ТЧ и ТЧ без
+  атрибутов; вложенные `Attribute` — те же богатые, включая ссылочные из
+  `--config`; требуются `GeneratedType` `TabularSection` и
+  `TabularSectionRow` в `InternalInfo`), `Template` видов `TextDocument`,
+  `BinaryData`, `HTMLDocument` (`Ext/Template.xml` со списком страниц
+  `Help/Page` и `Ext/Template/<lang>.html`; одна страница; разметка
+  канонизируется по поведению платформы), `SpreadsheetDocument` (сборка
+  бинарного MXL `MOXCEL`), `DataCompositionSchema` (исходный XML с BOM;
+  у ERF — в `copyinfo`, если указан в `MainDataCompositionSchema`),
+  `DataCompositionAppearanceTemplate` (XML с BOM и CRLF; в 8.5 добавляется
+  `xmlns:pal`) и `AddIn` (`{1,{#base64:...}}`);
 - управляемые формы 4/49, 4/50, 4/59: реквизиты (примитивные и ссылочные через
   `--config`, табличные значения, `DynamicList`), команды, параметры, события,
   свойства заголовка формы, модули в CRLF (UTF-8 BOM у модуля объекта);
+- обычные формы (`FormType Ordinary`) в EPF и ERF: исходник
+  `Forms/<Имя>/Ext/Form.bin` — вложенный контейнер `[form,module]`
+  (раскладка и модуль обычной формы), записываемый в `<uuid>.0` как есть;
+  заголовок `<uuid>`, имена записей в `versions`, резолв
+  `DefaultForm`/`AuxiliaryForm` на обычные формы (как и на управляемые);
+- свойства дескриптора формы `IncludeHelpInContents`, `UsePurposes`
+  (`PlatformApplication`/`MobilePlatformApplication`) и `ExtendedPresentation`
+  для управляемых и обычных форм: разбираются из `Forms/<Имя>.xml` и
+  кодируются в заголовок формы по эталону платформы;
 - элементы форм из каталога платформы, включая `InputField`, поля ввода,
   выбора и документов, `Table` и вложенные `<Table>` по allowlist, кнопки,
   группы, страницы, таблицы, командные панели и дополнения;
 - свойства 8.5.1/8.5.4 (`ScaleVariant`, `WindowViewMode`, `FormItemRef`,
   цвета, шрифты, `StdPicture.*`, `Shortcut` и др.) по oracle-схеме;
   `RepresentableDocumentField` в 8.5.1 отсутствует и отвергается.
+- кросс-платформенные заголовки: у ERF `inner4` версии 4 (13 элементов)
+  в 8.3.x и версии 5 (14 элементов) в 8.5.1/8.5.4; дескрипторы форм —
+  версии 13 (8.3.x), 14 (8.5.1) и 15 (8.5.4), обычная форма `.0`
+  переносится без изменений.
+- бинарный MXL: версия 11 для 8.3.20–8.3.21 и 12 для 8.3.22+ и 8.5.x
+  (подтверждено пробами 8.3.20/8.3.21/8.3.22/8.3.23/8.3.27/8.5.1);
+  в 8.5.x шрифт `StyleItem` и цвета кодируются вариантом v12 платформы
+  8.5 (для 8.5.4 — по структуре 8.5.1).
 
 ### Ограничения
 
 - Неподдерживаемые конструкции завершают сборку понятной ошибкой, а не
-  игнорируются: непустой `MainDataCompositionSchema` и макеты отчёта, обычные
-  формы, `AuxiliaryForm`, дочерние объекты кроме `Form`, макеты и табличные
-  документы, `StandardCommand.*` в метаданных.
+  игнорируются: `Command` и `StandardCommand` (платформа не считает их
+  подчинёнными
+  `ExternalDataProcessor`/`ExternalReport`), вариант ERF с
+  `Ext/MainDataCompositionSchema.xml`, неизвестные дочерние объекты,
+  отвергнутые платформой свойства корня (`IncludeHelpInContents`,
+  `ExtendedPresentation`, `Explanation`, `UsePurposes`,
+  `UseStandardCommands`), неизвестные/непроверенные свойства реквизитов и
+  табличных частей (включая `TabularSection.Use`), неизвестные типы
+  реквизитов. Отвергаются также `Attribute.FillFromFillingValue`,
+  `Attribute.FillValue`, `Attribute.Use` (платформа не включает их в
+  состав `Attribute`), булево `QuickChoice`, `ChoiceFoldersAndItems=Folders`
+  и непустой `ChoiceParameterLinks` (синтаксис не установлен — fail-closed);
+  непустые `ChoiceParameters` поддержаны только для `xr:DesignTimeRef`
+  `.<Имя>.EmptyRef`.
+- Обычная форма (`FormType Ordinary`) принимается только из
+  `Forms/<Имя>/Ext/Form.bin` — валидного вложенного контейнера с записями
+  ровно `form` и `module` в этом порядке; `Ext/Form.xml` и
+  `Ext/Form/Module.bsl` для обычной формы отвергаются (её модуль хранится
+  внутри `Form.bin`), отсутствие или повреждение `Form.bin` — ошибка.
+  `FormType` обязателен (`Managed` или `Ordinary`); отсутствующее или
+  неизвестное значение — ошибка fail-closed.
+- Свойства дескриптора формы разбираются строго: `IncludeHelpInContents` —
+  только `true`/`false`; `UsePurposes` — только `v8:Value` с
+  `xsi:type="app:ApplicationUsePurpose"` и значениями
+  `PlatformApplication`/`MobilePlatformApplication` (порядок и повторы
+  сохраняются), пустой список допустим; `ExtendedPresentation` — пусто или
+  локализованная строка `v8:item`/`v8:lang`/`v8:content`. Неизвестные
+  значения, типы и структуры, а также неизвестные свойства дескриптора —
+  ошибка fail-closed.
+- Для `Template` вида `SpreadsheetDocument` поддержано подмножество XML
+  `Template.xml` (языки, колонки, строки/ячейки с простыми значениями и
+  параметрами, форматы, шрифт `Absolute`/`StyleItem style:NormalTextFont`,
+  именованные области `NamedItemCells`); неизвестные элементы и форматы
+  завершают сборку ошибкой fail-closed.
+- Значения `SpreadsheetDocument` проверяются строго: `xs:decimal` — только
+  конечное число, `xs:boolean` — только `true`/`false`, `protection` —
+  только `true`/`false`, высота шрифта — конечное число
+  `0 < height <= 4096`; повторы `languageSettings`, `templateMode`,
+  `defaultFormatIndex`, `height` и вложенных полей (`currentLanguage`/
+  `defaultLanguage`, `<row>`, `columns`, `namedItem`, `cell`) отвергаются;
+  `xs:dateTime` проверяется на полный формат и диапазоны (включая
+  MXL-ячейки). Для строк `rowsItem`:
+  `indexTo >= index`, `index`/`indexTo` не больше 1 000 000, суммарное
+  число строк после разворачивания диапазонов — не больше 65 536;
+  превышение — ошибка fail-closed до цикла/аллокации.
+- Имена форм, макетов, языков HTML-страниц, объектов `--config` и
+  ссылочных типов, а также ссылок layout формы (`metadata`, `ChoiceForm`,
+  `cfg:`-типов, `CommonCommand`) в `--config` должны быть одиночным
+  компонентом пути (непустые, не
+  `.`/`..`, без `/`, `\`, `:`, управляющих символов и абсолютных путей);
+  итоговый путь проверяется на нахождение внутри каталога исходника или
+  `--config`. Дубли контейнеров `Properties`/`InternalInfo`/`ChildObjects`
+  отвергаются fail-closed. `MinValue`/`MaxValue` `xs:decimal` — только
+  конечные числа; даты `xs:dateTime` проверяются на диапазоны
+  (месяц/день/високосность/время); `DefaultForm`/`AuxiliaryForm` требуют
+  полный формат вида `ExternalDataProcessor.<Имя>.Form.<Форма>` (или
+  `ExternalReport`) с точным совпадением имени; `ChoiceForm` принимает
+  также `<Вид>.<Имя>.Form.<Форма>` формы конфигурации через `--config`;
+  дубли `ChoiceParameters` и `GeneratedType category="Ref"` в `--config`
+  отвергаются.
+- Для `Template` вида `DataCompositionSchema` инструмент записывает исходный
+  XML (UTF-8 BOM) в `<uuid>.0`; платформа в golden упаковывает его во
+  внутренний трёхчастный конверт (`SchemaFile`/`Settings`), который
+  инструмент не генерирует. Исходный XML принимается платформами
+  8.3.20.2257, 8.3.27.2342 и 8.5.1.1664 без ошибок в `designer.log`, а
+  dump-back даёт тот же `Template.xml`, что и для golden-конверта; поэтому
+  побайтная эквивалентность `.0` с конвертом платформы не заявлена.
+- `Template` вида `HTMLDocument` принимается только по раскладке
+  `Ext/Template.xml` (`<Help><Page>ru</Page></Help>`) +
+  `Ext/Template/<lang>.html` с ровно одной страницей; один
+  `Ext/Template.html` без `Template.xml`, несколько страниц и
+  `GeographicalMap` отвергаются fail-closed. Разметка HTML канонизируется
+  (UTF-8 BOM, закрывающие теги кроме `<br>`, двойные кавычки атрибутов,
+  нижний регистр тегов/атрибутов, сырые `script`/`style`); нестандартные
+  конструкции HTML (незакрытые теги, сложные вложенные правила HTML5)
+  могут не совпасть с канонизацией платформы.
+- Отсутствие `GeneratedType category="Object"` принимается как платформой:
+  `TypeId`/`ValueId` генерируются случайно (как UUID `versions`), поэтому
+  байты `.epf/.erf` недетерминированы и в этом случае.
 - Ряд структурных свойств и панелей (в т.ч. в 4/59, 8.5.1 и 8.5.4)
   отвергается fail-closed; неподдерживаемый тип свойства — ошибка.
 - В 8.5.1/8.5.4 значения `WindowViewMode` `InMainWindow`/`InDialogWindow`
@@ -232,8 +357,9 @@ src/epf/<Имя>/
 - В 4/59 явные `RowActionsPanel`/`SelectedItemsActionsPanel` и непустой
   `PredefinedChildItems` отвергаются (XML-загрузчик платформы их отбрасывает);
   автоматически создаваемые панели поддержаны.
-- Байты `.epf` могут отличаться между запусками из-за timestamp контейнера и
-  генерируемых UUID в записи `versions` (`src/epf.rs`); сравнивайте
+- Байты `.epf` могут отличаться между запусками из-за timestamp контейнера,
+  генерируемых UUID в записи `versions` и случайных `TypeId`/`ValueId` при
+  отсутствии `GeneratedType category="Object"` (`src/epf.rs`); сравнивайте
   структуру, а не байты (golden-тесты игнорируют UUID `versions`).
 - Глубина вложенности исходного XML и скобочного формата ограничена 512
   уровнями; превышение — ошибка парсинга без переполнения стека.

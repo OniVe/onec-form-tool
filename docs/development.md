@@ -36,6 +36,8 @@
 - `src/form.rs` — сборка управляемых форм 4/49, 4/50 и 4/59, oracle-кодеки,
   валидация noop-свойств;
 - `src/epf.rs` — чтение метаданных EPF/ERF и сборка контейнера;
+- `src/mxl.rs` — сборка бинарного макета MXL (`MOXCEL`) из `Template.xml`
+  табличного документа (подмножество фазы A, fail-closed);
 - `src/container.rs` — 32-битный контейнер 1С и raw-deflate записей;
 - `src/xml.rs` — DOM-обёртка над `roxmltree`;
 - `src/brace.rs` — скобочный формат 1С (`{...}`), парсер и писатель;
@@ -377,6 +379,179 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
 `tests/fixtures/Oracle851Features.xml` и собранный 8.5.1.1664
 `tests/fixtures/Oracle851Features.epf` (7353 байт, sha256
 `d84409f9dd11bcba83f3226f73f3cee9a31a10dd35903f673d56be9e6acb2d98`).
+
+## Метаданные EPF/ERF (фазы A–C)
+
+- Корень: `Name`, `Synonym`, `Comment`, `DefaultForm`, `AuxiliaryForm`
+  (`inner4`: EPF idx 6, ERF idx 11; ссылка `...Form.<Имя>` резолвится в UUID
+  формы); у ERF `MainDataCompositionSchema` — только непустая ссылка
+  `ExternalReport.<Имя>.Template.<Макет>` на `Template` вида
+  `DataCompositionSchema` (UUID в `inner4[5]`, пара шаблона добавляется в
+  `copyinfo`; вариант `Ext/MainDataCompositionSchema.xml` отвергается).
+  Отвергнутые платформой свойства (`IncludeHelpInContents`,
+  `ExtendedPresentation`, `Explanation`, `UsePurposes`,
+  `UseStandardCommands`) и неизвестные свойства корня — ошибка fail-closed;
+  пустые ERF `DefaultSettingsForm`/`AuxiliarySettingsForm`/
+  `DefaultVariantForm`/`VariantsStorage`/`SettingsStorage` игнорируются, как
+  платформой.
+- `ChildObjects`: `Form` (управляемые формы), `Attribute` (инлайн в заголовке
+  объекта; группы EPF `ec6bb5e5-...`, ERF `7e7123e0-...`; типы `xs:string`
+  → `S` (`Length=0` — `{"S"}`; `AllowedLength` `Variable`=1/`Fixed`=0),
+  `xs:decimal` → `N` (`AllowedSign` `Any`=0/`Nonnegative`=1), `xs:dateTime`
+  → `D` (`DateTime` → `{"D"}`, `Date` → `{"D","D"}`, `Time` → `{"D","T"}`),
+  `xs:boolean` → `B`; ссылочные `cfg:CatalogRef.*`/`DocumentRef.*`/`EnumRef.*`
+  → `{"#",TypeId}` по `GeneratedType category="Ref"` в каталоге `--config`,
+  с добавлением пары объекта и `generated_types` в `copyinfo`; составные типы
+  → `{"Pattern",...}` сортировкой по внутренним TypeId/clsid платформы
+  (проверено на `EnumRef`/`DocumentRef`/`xs:string`/`CatalogRef`)),
+  `TabularSection` (инлайн; нужны `GeneratedType` `TabularSection` и
+  `TabularSectionRow`; группы EPF `2bcef0d1-...` + `5d24a9d1-...`, ERF
+  `b077d780-...` + `c339c860-...`; свойства `ToolTip`/`FillChecking`
+  `ShowError`; вложенные `Attribute` — те же богатые, ссылочные типы в ТЧ
+  допустимы; `Use` отвергается), `Template` (`SpreadsheetDocument`=0,
+  `BinaryData`=1, `HTMLDocument`=3, `TextDocument`=4,
+  `DataCompositionSchema`=6, `DataCompositionAppearanceTemplate`=7,
+  `AddIn`=9; `GeographicalMap` отвергается; записи `<uuid>` и `<uuid>.0`,
+  имена в `versions`; обычные макеты в `copyinfo` не входят, кроме
+  `HTMLDocument` — платформа добавляет его пару в `copyinfo`). `Command` и
+  `StandardCommand` отвергаются («не является подчинённым»), как и неизвестные
+  дочерние объекты.
+- Слоты свойств `Attribute` (`inner(23)`): `PasswordMode` (2), `Format` (3),
+  `ToolTip` (4), `MarkNegatives` (5), `Mask` (6), `MultiLine` (7),
+  `MinValue`/`MaxValue` (8/9: `{"U"}` nil, `{"N",val}`, `{"D",YYYYMMDDHHMMSS}`),
+  `ChoiceFoldersAndItems` (10: `Items`=0, `FoldersAndItems`=2; `Folders` —
+  fail-closed), `ChoiceForm` (11: UUID своей формы или формы конфигурации по
+  `--config`, иначе ZERO; форма конфигурации добавляет пару вида 2 в
+  `copyinfo`), `QuickChoice` (12: `DontUse`=0/`Use`=1/`Auto`=2; булево
+  отвергается), `FillChecking` (13: `DontCheck`=0/`ShowError`=1),
+  константы 14 `{5006,0}`, 15 `{3,0,0}`, `ChoiceParameters` (16: пусто
+  `{0,0}`, непустое `{0,n,"Имя",{"#",5c14e26f-...,{0,TypeId,ZERO}}}` для
+  `xr:DesignTimeRef` `.<Имя>.EmptyRef`), `ExtendedEdit` (17), `EditFormat`
+  (18), 19 `{"S",""}`, 20 `0`, `CreateOnInput` (21: `Auto`=0/`Use`=2),
+  `ChoiceHistoryOnInput` (22: `Auto`=0/`DontUse`=1).
+  `Indexing`/`FullTextSearch`/`DataHistory` принимаются и игнорируются
+  (платформа пишет предупреждение «не входит в состав объекта метаданных
+  Attribute», но сборка успешна); `FillFromFillingValue`/`FillValue`/`Use`
+  отвергаются; `ChoiceParameterLinks` непустой — fail-closed (синтаксис не
+  установлен).
+- `Template` payload: `TextDocument` — raw-байты `Template.txt`;
+  `BinaryData`/`AddIn` — скобочный `{1,{#base64:...}}` из `Template.bin`;
+  `HTMLDocument` — `Ext/Template.xml` (`Help/Page`, одна страница) +
+  `Ext/Template/<lang>.html`; payload `{5,1,"lang",{#base64:<BOM+HTML>},0}`,
+  разметка канонизируется (закрывающие теги кроме `<br>`, кавычки, нижний
+  регистр, сырые `script`/`style`, BOM); `SpreadsheetDocument` — бинарный
+  MXL (`MOXCEL\0`, версия `11` для 8.3.20–8.3.21 и `12` для 8.3.22+ и
+  8.5.x, BOM + скобочный документ), собираемый `src/mxl.rs` из
+  `Template.xml` (поддержано подмножество: языки, колонки, строки/ячейки с
+  `f`/`parameter`/`detailParameter`/`tl`/`v`/`d`/`r`, форматы, шрифты
+  `Absolute`/`StyleItem style:NormalTextFont`, `NamedItemCells`; в 8.5.x
+  `StyleItem` кодируется тегом 8, а цвета — `{4,3,{...},3}`; неизвестные
+  элементы отвергаются; `xs:decimal`/`xs:boolean`/`protection` и высота
+  шрифта валидируются строго, `xs:dateTime` проверяется на полный формат
+  и диапазоны (месяц/день/високосность/время), `indexTo >= index` при пределах
+  `index`/`indexTo` <= 1 000 000 и сумме строк <= 65 536, дубли
+  `languageSettings`/`templateMode`/`defaultFormatIndex`/`height` и
+  вложенных полей (`currentLanguage`/`defaultLanguage`, `<row>`,
+  `columns`/`columnsItem`, `namedItem`/`area`, `cell`, `item` формата) —
+  ошибка fail-closed); `DataCompositionAppearanceTemplate` — XML с BOM и
+  CRLF (в 8.5 добавляется `xmlns:pal=...`); `DataCompositionSchema` —
+  исходный XML с UTF-8 BOM (платформа в golden упаковывает его во внутренний
+  трёхчастный конверт; принят платформами 8.3.20/8.3.27/8.5.1, dump-back
+  совпадает с golden — см. `docs/provenance.md`).
+- Кросс-платформенные отличия: ERF `inner4` — версия 4 (13 элементов) в
+  8.3.x и версия 5 (14 элементов, последний ZERO) в 8.5.1/8.5.4 (код
+  платформы >= 80501); дескриптор управляемой/вспомогательной формы —
+  `{13,...}` в 8.3.x, `{14,...,0}` в 8.5.1, `{15,...,0,1}` в 8.5.4;
+  обычная форма `.0` (`[form,module]`) не меняется.
+- `InternalInfo`: дублирующийся `GeneratedType category="Object"` — ошибка;
+  отсутствие — платформа генерирует случайные `TypeId`/`ValueId` (инструмент
+  делает то же через `gen_uuid`, поэтому байты недетерминированы); лишние
+  `GeneratedType` других категорий игнорируются (платформа пишет
+  предупреждение); дублирующийся `GeneratedType` с совпадающим `name`
+  (category=Ref) в `--config` — ошибка fail-closed; дубли контейнеров
+  `InternalInfo`/`Properties`/`ChildObjects` у корня, `Attribute`,
+  `TabularSection`, `Template` и `Form` — ошибка; имена из XML (форм,
+  макетов, языка `<Page>`, объектов `--config`, ссылочных типов) —
+  одиночный компонент пути с проверкой нахождения внутри каталога;
+  ссылки layout формы (`metadata`, `ChoiceForm`, `cfg:`-типы,
+  `CommonCommand`) в `--config` также проверяются как одиночные компоненты
+  пути (`validate_path_name`/`checked_join`); `DefaultForm`/`AuxiliaryForm`
+  — полный формат `<ExternalDataProcessor|ExternalReport>.<Имя>.Form.<Форма>`
+  (точный регистр); `ChoiceForm` — тот же формат для своей формы или
+  `<Вид>.<Имя>.Form.<Форма>` (форма конфигурации через `--config`, также с
+  проверкой имени); `MinValue`/`MaxValue` — конечные числа, даты
+  `xs:dateTime` (включая MXL-ячейки) — формат и диапазоны
+  месяца/дня/времени; дубли `ChoiceParameters` и атрибут `name` в чужом
+  пространстве имён — ошибка.
+- Свойства дескриптора формы (`Forms/<Имя>.xml`, управляемые и обычные
+  формы): `FormType` обязателен (`Managed`/`Ordinary`); `IncludeHelpInContents`
+  (строго `true`/`false`) кодируется в `class_body[2]` (`1`/`0`),
+  `UsePurposes` — в `class_body[4]` как
+  `{n,{"#",1708fdaa-cbce-4289-b373-07a5a74bee91,<код>},...}`
+  (`PlatformApplication`=1, `MobilePlatformApplication`=2, пустой список `{0}`,
+  порядок и повторы сохраняются), `ExtendedPresentation` — в `inner[2]` как
+  `lstr_meta` (`{0}` или `{count,"lang","text",...}`). `class_body[3]` —
+  признак типа формы (`1` — Managed, `0` — Ordinary); версия заголовка
+  выбирается как для управляемых форм (`13` для 8.3, `14`/`15` для 4/59
+  8.5.1–8.5.3/8.5.4+; для обычной формы 8.5.1.1664 подтверждена v14).
+  Неизвестные значения/структуры и свойства дескриптора — ошибка fail-closed.
+- Обычные формы (`FormType Ordinary`): исходник `Forms/<Имя>/Ext/Form.bin`
+  проверяется как вложенный контейнер ровно с записями `form`, `module`
+  (`form` — непустой UTF-8 скобочный документ, `module` — UTF-8; допускается
+  пустой модуль с BOM); его байты пишутся в запись `<uuid>.0` без изменений
+  (платформа 8.3.20.2257 копирует `Form.bin` побайтно), заголовок `<uuid>`
+  собирается из дескриптора; отдельные `Ext/Form.xml` и
+  `Ext/Form/Module.bsl` для обычной формы отвергаются, отсутствие/повреждение
+  `Form.bin` — ошибка. `DefaultForm`/`AuxiliaryForm` резолвятся на обычные
+  формы так же, как на управляемые; EPF и ERF используют общий код (у ERF
+  свои классы групп форм/`copyinfo`, report-bag управляемых форм).
+- `copyinfo` (сверено с платформами 8.3.20.2257 и 8.5.1.1664): пары форм
+  включаются только для форм, на которые ссылаются `DefaultForm`/
+  `AuxiliaryForm` (остальные формы в `copyinfo` не попадают); пара объекта и
+  начальная запись `generated_types` добавляются только при наличии
+  управляемой формы в `ChildObjects` (у EPF/ERF только с обычными формами
+  `copyinfo` содержит лишь пары форм, а `generated_types` = `{0}`).
+- В `src/form.rs` report-bag добавляется только формам отчёта с отчётными
+  свойствами (`ReportFormType` и т.п.): вспомогательная форма ERF без них
+  кодируется как обычная управляемая форма (сверено с golden 8.3.20.2257).
+- Golden-фикстуры `tests/fixtures/OracleMeta*.xml` + каталоги и
+  `OracleMeta*.epf/.erf` собраны платформой 8.3.20.2257-r10 (исходные кейсы
+  `epf_attr`, `epf_attrs_types`, `epf_ts_gen`, `epf_ts_gen_dp`,
+  `epf_tpl_text/bin/mxl`, `epf_aux_form`, `erf_attr`, `erf_ts_gen`,
+  `erf_aux_form`, `erf_dcs_tpl`, а для фазы B — `OracleMetaOrdinaryForm`,
+  `OracleMetaOrdinaryDefaultForm`, `OracleMetaOrdinaryReport`). Тест
+  `builds_meta_fixtures_equivalent_to_golden_8320` сверяет структуру
+  root/header/entries/versions (volatile UUID `versions` игнорируются),
+  MXL/текст/BinaryData — побайтно, вложенные контейнеры (включая обычную
+  форму `[form,module]`) — по именам и байтам записей; для DCS сверяется
+  наличие XML в `.0` и метаданные. Тест
+  `meta_fixtures_build_on_profiles_851_and_854` проверяет
+  сборку и совпадение root-заголовка метаданных на 8.5.1/8.5.4 (формы 4/59
+  отличаются раскладкой, поэтому их form0 не сравнивается с 4/49 golden).
+  Негативные тесты покрывают Command/StandardCommand, отвергнутые свойства
+  корня, неизвестные типы/свойства реквизитов, `TabularSection` без
+  `InternalInfo` и с `Use`, дубль/отсутствие Object `GeneratedType` и
+  `Ext/MainDataCompositionSchema.xml`, а также обычные формы без/с битым
+  `Form.bin`, неверный порядок записей `Form.bin`, конфликтующие
+  `Ext/Form.xml`/`Module.bsl`, отсутствующий/неизвестный `FormType` и
+  неизвестные значения/структуры `IncludeHelpInContents`, `UsePurposes`,
+  `ExtendedPresentation`.
+- Фаза C (богатые реквизиты/ТЧ, макеты, DCS/MXL, кросс-платформенные
+  отличия): `tests/fixtures/p_*`, `x_*`, `cf_ref` и `tests/epf_phase_c.rs`.
+  Golden 8.3.20 (`p_a_rich_safe.epf`, `p_erf_rich_safe.erf`,
+  `p_ts_props/two/noattrs`, `p_ts_ref_cfg`, `p_tpl_html/addin_synth/appearance/
+  dcs_props/mxl_props`, `x_epf_rich`, `x_form_ordinary`, `p_ref_*`)
+  сверяются структурно (UUID `versions` и timestamp вложенных контейнеров
+  игнорируются; MXL/HTML/AddIn/Appearance — побайтно/по скобочному дереву;
+  DCS — наличие raw-XML в `.0` против конверта golden). Для 8.3.27/8.5.1
+  добавлены golden `*_8327`/`*_851`; для 8.5.4 (без образа платформы)
+  проверяется совпадение корневого заголовка метаданных и payload-макетов с
+  8.5.1, а также версии `inner4`/дескрипторов форм (`5`/`14`→`15`).
+  Пробы MXL: 8.3.20/8.3.21 — v11, 8.3.22/8.3.23/8.3.27/8.5.1 — v12
+  (8.3.22 — фактическая граница смены версии; 8.5.1 дополнительно меняет
+  кодирование шрифта StyleItem/цветов). Платформенный dump-back наших
+  DCS/MXL на 8.3.20.2257, 8.3.27.2342, 8.5.1.1664 чистый, `Template.xml`
+  совпадает с dump-back golden.
 
 ## Тестирование и golden-фикстуры
 

@@ -2,6 +2,7 @@
 
 use crate::brace::{self, Node};
 use crate::bundle::{FormLayoutCodec, FormPath, OracleProp, PathSeg, PlatformProfile, PropSpec};
+use crate::pathsafe::{checked_join, validate_path_name};
 use crate::xml::{self, XNode};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,40 @@ pub struct FormDescriptor {
     pub name: String,
     pub synonym: Vec<(String, String)>,
     pub comment: String,
+    pub form_type: FormType,
+    pub include_help_in_contents: bool,
+    pub use_purposes: Vec<UsePurpose>,
+    pub extended_presentation: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormType {
+    Managed,
+    Ordinary,
+}
+
+impl FormType {
+    fn code(self) -> &'static str {
+        match self {
+            FormType::Managed => "1",
+            FormType::Ordinary => "0",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsePurpose {
+    PlatformApplication,
+    MobilePlatformApplication,
+}
+
+impl UsePurpose {
+    fn code(self) -> &'static str {
+        match self {
+            UsePurpose::PlatformApplication => "1",
+            UsePurpose::MobilePlatformApplication => "2",
+        }
+    }
 }
 
 pub struct FormBuilt {
@@ -157,6 +192,69 @@ pub(crate) fn parse_lstr(el: Option<&XNode>) -> Vec<(String, String)> {
         out.push((lang, content));
     }
     out
+}
+
+/// Строгий разбор локализованной строки дескриптора: пустой элемент либо
+/// только `v8:item` из `v8:lang` и `v8:content`; прочие структуры — ошибка.
+pub(crate) fn parse_lstr_strict(el: &XNode, what: &str) -> Result<Vec<(String, String)>, String> {
+    if el.children.is_empty() {
+        if !el.deep_text_trim().is_empty() {
+            return Err(format!(
+                "{what}: ожидалась локализованная строка (v8:item/v8:lang/v8:content)"
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    if !el.text.trim().is_empty() {
+        return Err(format!("{what}: неожиданный текст вне v8:item"));
+    }
+    let mut out = Vec::new();
+    for item in &el.children {
+        if item.local != "item" {
+            return Err(format!(
+                "{what}: элемент <{}> не поддержан (ожидался v8:item)",
+                item.local
+            ));
+        }
+        if !item.text.trim().is_empty() {
+            return Err(format!("{what}: неожиданный текст в v8:item"));
+        }
+        let mut lang: Option<String> = None;
+        let mut content: Option<String> = None;
+        for c in &item.children {
+            match c.local.as_str() {
+                "lang" => {
+                    if lang.is_some() {
+                        return Err(format!("{what}: v8:item: повторный v8:lang"));
+                    }
+                    if !c.children.is_empty() {
+                        return Err(format!("{what}: v8:lang содержит вложенные элементы"));
+                    }
+                    let v = c.deep_text_trim();
+                    if v.is_empty() {
+                        return Err(format!("{what}: v8:item: пустой v8:lang"));
+                    }
+                    lang = Some(v);
+                }
+                "content" => {
+                    if content.is_some() {
+                        return Err(format!("{what}: v8:item: повторный v8:content"));
+                    }
+                    if !c.children.is_empty() {
+                        return Err(format!("{what}: v8:content содержит вложенные элементы"));
+                    }
+                    content = Some(xml_text_clean(&c.deep_text()));
+                }
+                other => {
+                    return Err(format!("{what}: v8:item: элемент <{other}> не поддержан"));
+                }
+            }
+        }
+        let lang = lang.ok_or_else(|| format!("{what}: v8:item: нет v8:lang"))?;
+        let content = content.ok_or_else(|| format!("{what}: v8:item: нет v8:content"))?;
+        out.push((lang, content));
+    }
+    Ok(out)
 }
 
 /// Локализованная строка в метаданных: `{count,"lang","text",...}`.
@@ -304,7 +402,7 @@ fn qname_uri(prefix: &str) -> Option<&'static str> {
     }
 }
 
-fn metadata_class_id(kind: &str) -> Option<&'static str> {
+pub(crate) fn metadata_class_id(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "Catalog" => "cf4abea6-37b2-11d4-940f-008048da11f9",
         "Document" => "061d872a-5787-460e-95ac-ed74ea3a3e84",
@@ -327,7 +425,7 @@ fn metadata_class_id(kind: &str) -> Option<&'static str> {
     })
 }
 
-fn metadata_form_class_id(kind: &str) -> Option<&'static str> {
+pub(crate) fn metadata_form_class_id(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "Catalog" => "fdf816d2-1ead-11d5-b975-0050bae0a95d",
         "Document" => "fb880e93-47d7-4127-9357-a20e69c17545",
@@ -343,6 +441,29 @@ fn metadata_form_class_id(kind: &str) -> Option<&'static str> {
         "Task" => "3f58cbfb-4172-4e54-be49-561a579bb38b",
         "DataProcessor" => "d5b0e5ed-256d-401c-9c36-f630cafd8a62",
         "Report" => "a3b368c0-29e2-11d6-a3c7-0050bae0a776",
+        _ => return None,
+    })
+}
+
+pub(crate) fn metadata_folder(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "Catalog" => "Catalogs",
+        "Document" => "Documents",
+        "InformationRegister" => "InformationRegisters",
+        "AccumulationRegister" => "AccumulationRegisters",
+        "AccountingRegister" => "AccountingRegisters",
+        "CalculationRegister" => "CalculationRegisters",
+        "ChartOfCharacteristicTypes" => "ChartsOfCharacteristicTypes",
+        "ChartOfAccounts" => "ChartsOfAccounts",
+        "ChartOfCalculationTypes" => "ChartsOfCalculationTypes",
+        "ExchangePlan" => "ExchangePlans",
+        "BusinessProcess" => "BusinessProcesses",
+        "Task" => "Tasks",
+        "Enum" => "Enums",
+        "DataProcessor" => "DataProcessors",
+        "Report" => "Reports",
+        "CommonTemplate" => "CommonTemplates",
+        "SettingsStorage" => "SettingsStorages",
         _ => return None,
     })
 }
@@ -538,6 +659,21 @@ pub fn build_form(
         }
     }
     let value_list_columns = collect_used_value_list_columns(&root, &attrs);
+    // Платформа добавляет report-bag только к формам отчёта, размеченным
+    // отчётными свойствами; обычная управляемая форма (например,
+    // вспомогательная форма отчёта без ReportFormType) кодируется как форма
+    // обработки.
+    let report_form_layout = is_report
+        && [
+            "ReportFormType",
+            "AutoShowState",
+            "ReportResultViewMode",
+            "ReportResult",
+            "DetailsData",
+            "VariantAppearance",
+        ]
+        .iter()
+        .any(|tag| root.child(tag).is_some());
     let commands = collect_commands(&root);
     let mut items = HashMap::new();
     let mut max_id: i64 = 0;
@@ -566,7 +702,7 @@ pub fn build_form(
         metadata_refs: RefCell::new(Vec::new()),
         linked_columns: RefCell::new(Vec::new()),
         type_refs: RefCell::new(Vec::new()),
-        is_report,
+        is_report: report_form_layout,
         file_uuid: file_uuid.to_string(),
         owner_name: owner_name.to_string(),
     };
@@ -589,8 +725,7 @@ pub fn build_form(
         }
     }
 
-    let header = build_form_header(desc, owner_type_id, layout_codec, profile);
-    let _ = owner_type_id;
+    let header = build_form_header(desc, layout_codec, profile);
     Ok(FormBuilt {
         header,
         form0,
@@ -600,6 +735,16 @@ pub fn build_form(
         metadata_refs: b.metadata_refs.borrow_mut().split_off(0),
         type_refs: b.type_refs.borrow_mut().split_off(0),
     })
+}
+
+/// Заголовок формы по одному дескриптору (для обычных форм, где раскладка
+/// хранится в `Ext/Form.bin` и `build_form` не вызывается).
+pub fn build_form_descriptor_header(
+    profile: &PlatformProfile,
+    desc: &FormDescriptor,
+) -> Result<Node, String> {
+    let layout_codec = profile.validate()?;
+    Ok(build_form_header(desc, layout_codec, profile))
 }
 
 fn build_form0(
@@ -719,8 +864,15 @@ fn mark_extension_items(node: &mut Node, borrowed: &HashSet<String>, owner: Opti
         let explicit = item_explicit_id(list);
         let current = explicit.as_deref().or(owner);
         if is_item_node(list) && list.len() > 2 {
-            let mark = current.is_some_and(|id| borrowed.contains(id));
-            list[2] = Node::atom(if mark { "3" } else { "0" });
+            // Неявно созданные платформой элементы (id={0}) с меткой 1
+            // (например, ПанельДействийВыделенныхСтрок в 4/59) сохраняют
+            // метку 1 независимо от «заимствования» родителя.
+            let auto_marked =
+                explicit.is_none() && matches!(list.get(2), Some(Node::Atom(s)) if s == "1");
+            if !auto_marked {
+                let mark = current.is_some_and(|id| borrowed.contains(id));
+                list[2] = Node::atom(if mark { "3" } else { "0" });
+            }
         }
         let current_owned = current.map(str::to_string);
         for child in list.iter_mut() {
@@ -752,7 +904,6 @@ fn mark_extension_pair(outer: &mut Node, nested: &mut Node) {
 
 fn build_form_header(
     desc: &FormDescriptor,
-    _owner_type_id: &str,
     layout_codec: FormLayoutCodec,
     profile: &PlatformProfile,
 ) -> Node {
@@ -790,24 +941,24 @@ fn build_form_header(
         obj.push(Node::atom("3"));
     }
     let obj_header = Node::List(obj);
+    let mut purposes = vec![Node::atom(desc.use_purposes.len().to_string())];
+    for purpose in &desc.use_purposes {
+        purposes.push(Node::List(vec![
+            Node::string("#"),
+            Node::atom("1708fdaa-cbce-4289-b373-07a5a74bee91"),
+            Node::atom(purpose.code()),
+        ]));
+    }
     let mut class_body = vec![
         Node::atom(header_version.to_string()),
         obj_header,
-        Node::atom("0"),
-        Node::atom("1"),
-        Node::List(vec![
-            Node::atom("2"),
-            Node::List(vec![
-                Node::string("#"),
-                Node::atom("1708fdaa-cbce-4289-b373-07a5a74bee91"),
-                Node::atom("1"),
-            ]),
-            Node::List(vec![
-                Node::string("#"),
-                Node::atom("1708fdaa-cbce-4289-b373-07a5a74bee91"),
-                Node::atom("2"),
-            ]),
-        ]),
+        Node::atom(if desc.include_help_in_contents {
+            "1"
+        } else {
+            "0"
+        }),
+        Node::atom(desc.form_type.code()),
+        Node::List(purposes),
     ];
     if v15 {
         class_body.push(Node::atom("0"));
@@ -818,7 +969,7 @@ fn build_form_header(
     let inner = Node::List(vec![
         Node::atom("0"),
         Node::List(class_body),
-        Node::List(vec![Node::atom("0")]),
+        lstr_meta(&desc.extended_presentation),
     ]);
     Node::List(vec![
         Node::atom("1"),
@@ -2938,7 +3089,10 @@ impl<'a> Builder<'a> {
                 self.desc.name
             )
         })?;
-        let path = root.join(folder).join(format!("{name}.xml"));
+        let what = format!("форма {}: метаданные '{full_name}'", self.desc.name);
+        validate_path_name(name, &what)?;
+        let type_file = format!("{name}.xml");
+        let path = checked_join(root, &[folder, &type_file], &what)?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut text =
             String::from_utf8(bytes).map_err(|e| format!("{}: не UTF-8: {e}", path.display()))?;
@@ -3016,11 +3170,11 @@ impl<'a> Builder<'a> {
                         self.desc.name
                     )
                 })?;
-                let path = root
-                    .join(folder)
-                    .join(name)
-                    .join("Forms")
-                    .join(format!("{form}.xml"));
+                let what = format!("форма {}: ссылка '{text}'", self.desc.name);
+                validate_path_name(name, &what)?;
+                validate_path_name(form, &what)?;
+                let form_file = format!("{form}.xml");
+                let path = checked_join(root, &[folder, name, "Forms", &form_file], &what)?;
                 let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 let mut xml_text = String::from_utf8(bytes)
                     .map_err(|e| format!("{}: не UTF-8: {e}", path.display()))?;
@@ -3341,7 +3495,10 @@ impl<'a> Builder<'a> {
                 self.desc.name
             )
         })?;
-        let path = root.join(folder).join(format!("{name}.xml"));
+        let what = format!("форма {}: тип '{type_name}'", self.desc.name);
+        validate_path_name(name, &what)?;
+        let type_file = format!("{name}.xml");
+        let path = checked_join(root, &[folder, &type_file], &what)?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut xml_text =
             String::from_utf8(bytes).map_err(|e| format!("{}: не UTF-8: {e}", path.display()))?;
@@ -3734,7 +3891,10 @@ impl<'a> Builder<'a> {
                     self.desc.name
                 )
             })?;
-            let path = root.join("CommonCommands").join(format!("{name}.xml"));
+            let what = format!("форма {}: команда '{text}'", self.desc.name);
+            validate_path_name(name, &what)?;
+            let cmd_file = format!("{name}.xml");
+            let path = checked_join(root, &["CommonCommands", &cmd_file], &what)?;
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let mut xml_text = String::from_utf8(bytes)
                 .map_err(|e| format!("{}: не UTF-8: {e}", path.display()))?;
