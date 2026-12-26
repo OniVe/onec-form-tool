@@ -13,7 +13,41 @@ use crate::brace::{self, Node};
 use crate::xml::{self, XNode};
 
 const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
-const MXL_VERSION: u16 = 11;
+const MXL_VERSION_11: u16 = 11;
+const MXL_VERSION_12: u16 = 12;
+
+#[derive(Clone, Copy)]
+struct MxlCodec {
+    version: u16,
+    tail_extra_zero: bool,
+    font_v8: bool,
+    color_v4: bool,
+}
+
+fn codec_for_platform(platform_code: u32) -> MxlCodec {
+    if platform_code < 80322 {
+        MxlCodec {
+            version: MXL_VERSION_11,
+            tail_extra_zero: false,
+            font_v8: false,
+            color_v4: false,
+        }
+    } else if platform_code < 80501 {
+        MxlCodec {
+            version: MXL_VERSION_12,
+            tail_extra_zero: true,
+            font_v8: false,
+            color_v4: false,
+        }
+    } else {
+        MxlCodec {
+            version: MXL_VERSION_12,
+            tail_extra_zero: true,
+            font_v8: true,
+            color_v4: true,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Doc {
@@ -141,6 +175,17 @@ fn parse_usize(s: &str, what: &str) -> Result<usize, String> {
 }
 
 pub fn build_mxl_bytes(xml_text: &str) -> Result<Vec<u8>, String> {
+    build_mxl_bytes_with_platform(xml_text, 80320)
+}
+
+pub fn build_mxl_bytes_with_platform(
+    xml_text: &str,
+    platform_code: u32,
+) -> Result<Vec<u8>, String> {
+    build_mxl_bytes_codec(xml_text, codec_for_platform(platform_code))
+}
+
+fn build_mxl_bytes_codec(xml_text: &str, codec: MxlCodec) -> Result<Vec<u8>, String> {
     let root = xml::parse(xml_text)?;
     if root.local != "document" {
         return Err(format!(
@@ -157,7 +202,7 @@ pub fn build_mxl_bytes(xml_text: &str) -> Result<Vec<u8>, String> {
     if doc.column_sets.is_empty() {
         doc.column_sets.push(ColumnSet::default());
     }
-    serialize_mxl(&doc)
+    serialize_mxl(&doc, codec)
 }
 
 fn parse_document(root: &XNode, doc: &mut Doc) -> Result<(), String> {
@@ -848,7 +893,7 @@ fn cell_to_value(cell: &Cell) -> Result<Node, String> {
     Ok(Node::List(res))
 }
 
-fn font_to_node(f: &FontDef) -> Node {
+fn font_to_node(f: &FontDef, codec: MxlCodec) -> Node {
     match f {
         FontDef::Absolute {
             face,
@@ -885,7 +930,7 @@ fn font_to_node(f: &FontDef) -> Node {
             underline,
             strikeout,
         } => Node::List(vec![
-            Node::atom("7"),
+            Node::atom(if codec.font_v8 { "8" } else { "7" }),
             Node::atom("2"),
             Node::atom("60"),
             Node::List(vec![Node::atom("-31")]),
@@ -899,7 +944,7 @@ fn font_to_node(f: &FontDef) -> Node {
     }
 }
 
-fn serialize_mxl(doc: &Doc) -> Result<Vec<u8>, String> {
+fn serialize_mxl(doc: &Doc, codec: MxlCodec) -> Result<Vec<u8>, String> {
     // Порядок палитры форматов: строки (формат строки, затем ячейки), затем
     // колонки (formatIndex и колонки по возрастанию индекса).
     let mut formats_order: Vec<usize> = Vec::new();
@@ -1006,7 +1051,7 @@ fn serialize_mxl(doc: &Doc) -> Result<Vec<u8>, String> {
         fmt_records.push(format_to_node(&doc.formats[fi - 1], &mut colors)?);
     }
 
-    let font_records: Vec<Node> = doc.fonts.iter().map(font_to_node).collect();
+    let font_records: Vec<Node> = doc.fonts.iter().map(|f| font_to_node(f, codec)).collect();
 
     // Объединений нет (фаза A): пустые таблицы merge/unmerge.
     let empty_table = || Node::List(vec![Node::atom("0")]);
@@ -1087,7 +1132,7 @@ fn serialize_mxl(doc: &Doc) -> Result<Vec<u8>, String> {
     let mut root: Vec<Node> = vec![
         Node::atom("8"),
         Node::atom("1"),
-        Node::atom(MXL_VERSION.to_string()),
+        Node::atom(codec.version.to_string()),
         Node::List(lang),
         default_col_format,
         Node::List(vec![Node::atom("0")]), // таблица линий пуста
@@ -1138,7 +1183,19 @@ fn serialize_mxl(doc: &Doc) -> Result<Vec<u8>, String> {
     root.push(Node::atom("0"));
     root.push(Node::atom(colors.len().to_string()));
     for c in &colors {
-        root.push(color_to_node(c)?);
+        let node = color_to_node(c)?;
+        if codec.color_v4 {
+            if let Some(list) = node.as_list() {
+                let mut items = list.to_vec();
+                items[0] = Node::atom("4");
+                items.push(Node::atom("3"));
+                root.push(Node::List(items));
+            } else {
+                root.push(node);
+            }
+        } else {
+            root.push(node);
+        }
     }
     for v in ["0", "0", "0"] {
         root.push(Node::atom(v));
@@ -1185,6 +1242,9 @@ fn serialize_mxl(doc: &Doc) -> Result<Vec<u8>, String> {
     root.push(Node::atom("1"));
     root.push(Node::atom("0"));
     root.push(Node::atom("0"));
+    if codec.tail_extra_zero {
+        root.push(Node::atom("0"));
+    }
 
     let node = Node::List(root);
     let body = brace::write(&node);
@@ -1192,7 +1252,7 @@ fn serialize_mxl(doc: &Doc) -> Result<Vec<u8>, String> {
     out.extend_from_slice(b"MOXCEL\0");
     out.extend_from_slice(&8u16.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes());
-    out.extend_from_slice(&MXL_VERSION.to_le_bytes());
+    out.extend_from_slice(&codec.version.to_le_bytes());
     out.extend_from_slice(&[0xef, 0xbb, 0xbf]);
     out.extend_from_slice(body.as_bytes());
     Ok(out)

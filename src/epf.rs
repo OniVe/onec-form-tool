@@ -22,6 +22,12 @@ const CLASS_REPORT_TS: &str = "b077d780-29e2-11d6-a3c7-0050bae0a776";
 const CLASS_REPORT_TS_ATTR: &str = "c339c860-29e2-11d6-a3c7-0050bae0a776";
 const CLASS_VALUE_TABLE: &str = "acf6192e-81ca-46ef-93a6-5a6968b78663";
 const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
+const DESIGN_TIME_REF_UUID: &str = "5c14e26f-099b-4d37-84a6-b433d87400da";
+
+const TYPE_CLSID_STRING: &str = "9b6abf8b-0173-48e5-b0a0-83b21fcf63c5";
+const TYPE_CLSID_BOOLEAN: &str = "5d4125ad-f6e7-4313-be32-f71d0ab60915";
+const TYPE_CLSID_DECIMAL: &str = "b0be78f2-0ee6-4d31-a3bb-77dd32ba5bec";
+const TYPE_CLSID_DATETIME: &str = "aae38c48-a877-411c-a6d3-fbaa1f83c4bd";
 
 enum FormPayload {
     Managed(Node),
@@ -341,19 +347,6 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
         .ok_or("у корневого XML нет имени файла")?;
     let base_dir = parent_dir.join(stem);
 
-    let mut attributes = Vec::new();
-    for a in &raw_attrs {
-        attributes.push(parse_attribute(a)?);
-    }
-    let mut tabular_sections = Vec::new();
-    for t in &raw_ts {
-        tabular_sections.push(parse_tabular_section(t)?);
-    }
-    let mut templates = Vec::new();
-    for tname in &template_names {
-        templates.push(parse_template(tname, &base_dir, profile)?);
-    }
-
     // Формы.
     let mut forms: Vec<FormDef> = Vec::new();
     for fname in &form_names {
@@ -525,6 +518,25 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
         }
     }
 
+    let mut meta_ctx = MetaCtx {
+        config_dir,
+        forms: &forms,
+        metadata_refs: Vec::new(),
+        type_refs: Vec::new(),
+    };
+    let mut attributes = Vec::new();
+    for a in &raw_attrs {
+        attributes.push(parse_attribute(a, &mut meta_ctx)?);
+    }
+    let mut tabular_sections = Vec::new();
+    for t in &raw_ts {
+        tabular_sections.push(parse_tabular_section(t, &mut meta_ctx)?);
+    }
+    let mut templates = Vec::new();
+    for tname in &template_names {
+        templates.push(parse_template(tname, &base_dir, profile)?);
+    }
+
     let default_form_uuid = resolve_form_ref(&default_form_ref, &forms)
         .ok_or_else(|| format!("не удалось разрешить DefaultForm '{default_form_ref}'"))?;
     let aux_form_uuid = if aux_form_ref.is_empty() {
@@ -606,6 +618,8 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
                 &forms,
                 is_report,
                 dcs_template,
+                &templates,
+                &meta_ctx,
             ),
         ),
         brace_entry(
@@ -626,6 +640,7 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
                 &tabular_sections,
                 &templates,
                 is_report,
+                profile,
             ),
         ),
     ];
@@ -824,8 +839,11 @@ fn resolve_form_ref(reference: &str, forms: &[FormDef]) -> Option<String> {
 enum TemplateKind {
     SpreadsheetDocument,
     BinaryData,
+    HtmlDocument,
     TextDocument,
     DataCompositionSchema,
+    DataCompositionAppearanceTemplate,
+    AddIn,
 }
 
 impl TemplateKind {
@@ -833,16 +851,11 @@ impl TemplateKind {
         match self {
             TemplateKind::SpreadsheetDocument => "0",
             TemplateKind::BinaryData => "1",
+            TemplateKind::HtmlDocument => "3",
             TemplateKind::TextDocument => "4",
             TemplateKind::DataCompositionSchema => "6",
-        }
-    }
-
-    fn ext(self) -> &'static str {
-        match self {
-            TemplateKind::TextDocument => "txt",
-            TemplateKind::BinaryData => "bin",
-            TemplateKind::SpreadsheetDocument | TemplateKind::DataCompositionSchema => "xml",
+            TemplateKind::DataCompositionAppearanceTemplate => "7",
+            TemplateKind::AddIn => "9",
         }
     }
 }
@@ -853,6 +866,23 @@ struct AttributeDef {
     synonym: Vec<(String, String)>,
     comment: String,
     type_node: Node,
+    password_mode: bool,
+    format: Vec<(String, String)>,
+    tooltip: Vec<(String, String)>,
+    mark_negatives: bool,
+    mask: String,
+    multiline: bool,
+    min_value: Node,
+    max_value: Node,
+    choice_folders_and_items: String,
+    choice_form: String,
+    quick_choice: String,
+    fill_checking: String,
+    choice_parameters: Node,
+    extended_edit: bool,
+    edit_format: Vec<(String, String)>,
+    create_on_input: String,
+    choice_history_on_input: String,
 }
 
 struct TabularSectionDef {
@@ -860,6 +890,8 @@ struct TabularSectionDef {
     name: String,
     synonym: Vec<(String, String)>,
     comment: String,
+    tooltip: Vec<(String, String)>,
+    fill_checking: String,
     type_id: String,
     value_id: String,
     row_type_id: String,
@@ -890,147 +922,427 @@ fn meta_name_block(uuid: &str, name: &str, synonym: &[(String, String)], comment
     ])
 }
 
-fn parse_attribute_type(node: &XNode) -> Result<Node, String> {
-    let mut v8_type: Option<String> = None;
+struct MetaCtx<'a> {
+    config_dir: Option<&'a Path>,
+    forms: &'a [FormDef],
+    metadata_refs: Vec<form::MetadataRef>,
+    type_refs: Vec<(String, String, String)>,
+}
+
+impl MetaCtx<'_> {
+    fn add_metadata_ref(&mut self, uuid: String, kind: &str, blocks: Vec<(String, String)>) {
+        if !self.metadata_refs.iter().any(|r| r.uuid == uuid) {
+            self.metadata_refs.push(form::MetadataRef {
+                uuid,
+                kind: kind.to_string(),
+                blocks,
+            });
+        }
+    }
+
+    fn add_type_ref(&mut self, type_id: String, object_id: String, flag: String) {
+        if !self.type_refs.iter().any(|(tid, _, _)| tid == &type_id) {
+            self.type_refs.push((type_id, object_id, flag));
+        }
+    }
+
+    fn resolve_ref_type(&mut self, type_name: &str, what: &str) -> Result<String, String> {
+        let (prefix, name) = type_name
+            .split_once('.')
+            .ok_or_else(|| format!("{what}: некорректное имя ссылочного типа '{type_name}'"))?;
+        let (kind, folder, class_id) = match prefix {
+            "CatalogRef" => (
+                "Catalog",
+                "Catalogs",
+                "cf4abea6-37b2-11d4-940f-008048da11f9",
+            ),
+            "DocumentRef" => (
+                "Document",
+                "Documents",
+                "061d872a-5787-460e-95ac-ed74ea3a3e84",
+            ),
+            "EnumRef" => ("Enum", "Enums", "f6a80749-5ad7-400b-8519-39dc5dff2542"),
+            _ => {
+                return Err(format!(
+                    "{what}: ссылочный тип '{type_name}' не поддержан (поддержаны CatalogRef/DocumentRef/EnumRef)"
+                ));
+            }
+        };
+        let root = self.config_dir.ok_or_else(|| {
+            format!(
+                "{what}: для ссылочного типа '{type_name}' нужен каталог конфигурации (--config src/cf)"
+            )
+        })?;
+        let path = root.join(folder).join(format!("{name}.xml"));
+        let text = read_xml_text(&path)?;
+        let doc = xml::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let obj = doc
+            .children
+            .iter()
+            .find(|c| c.attr("uuid").is_some())
+            .ok_or_else(|| format!("{}: нет корневого объекта", path.display()))?;
+        let object_uuid = obj.attr("uuid").unwrap_or_default().to_string();
+        let internal = obj
+            .child("InternalInfo")
+            .ok_or_else(|| format!("{}: нет InternalInfo", path.display()))?;
+        let mut found: Option<(String, usize)> = None;
+        for (rank, gt) in internal
+            .children
+            .iter()
+            .filter(|c| c.local == "GeneratedType")
+            .enumerate()
+        {
+            if gt.attr("name") == Some(type_name) {
+                if gt.attr("category") != Some("Ref") {
+                    return Err(format!(
+                        "{}: GeneratedType '{type_name}' имеет category '{}', ожидался Ref",
+                        path.display(),
+                        gt.attr("category").unwrap_or("")
+                    ));
+                }
+                let type_id = gt
+                    .child("TypeId")
+                    .map(|n| n.deep_text_trim())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| format!("{}: нет TypeId для '{type_name}'", path.display()))?;
+                found = Some((type_id, rank));
+                break;
+            }
+        }
+        let (type_id, rank) = found.ok_or_else(|| {
+            format!(
+                "{}: GeneratedType '{type_name}' (category=Ref) не найден",
+                path.display()
+            )
+        })?;
+        let _ = kind;
+        self.add_metadata_ref(
+            object_uuid.clone(),
+            "1",
+            vec![(class_id.to_string(), name.to_string())],
+        );
+        self.add_type_ref(type_id.clone(), object_uuid, rank.to_string());
+        Ok(type_id)
+    }
+
+    fn resolve_choice_form(&mut self, reference: &str, what: &str) -> Result<String, String> {
+        let reference = reference.trim();
+        if reference.is_empty() {
+            return Ok(ZERO_UUID.to_string());
+        }
+        if reference.starts_with("ExternalDataProcessor.")
+            || reference.starts_with("ExternalReport.")
+        {
+            return resolve_form_ref(reference, self.forms).ok_or_else(|| {
+                format!("{what}: форма '{reference}' не найдена среди ChildObjects.Form")
+            });
+        }
+        let parts: Vec<&str> = reference.split('.').collect();
+        if parts.len() != 4 || parts[2] != "Form" {
+            return Err(format!(
+                "{what}: ссылка ChoiceForm '{reference}' не поддержана (ожидалось ExternalDataProcessor.<Имя>.Form.<Форма> или <Вид>.<Имя>.Form.<Форма>)"
+            ));
+        }
+        let (kind, name, form) = (parts[0], parts[1], parts[3]);
+        let folder = form::metadata_folder(kind).ok_or_else(|| {
+            format!("{what}: ссылка ChoiceForm '{reference}': вид '{kind}' не поддержан")
+        })?;
+        let owner_class = form::metadata_class_id(kind).ok_or_else(|| {
+            format!("{what}: ссылка ChoiceForm '{reference}': вид '{kind}' не поддержан")
+        })?;
+        let form_class = form::metadata_form_class_id(kind).ok_or_else(|| {
+            format!("{what}: ссылка ChoiceForm '{reference}': вид '{kind}' не имеет форм")
+        })?;
+        let root = self.config_dir.ok_or_else(|| {
+            format!(
+                "{what}: для ссылки ChoiceForm '{reference}' нужен каталог конфигурации (--config src/cf)"
+            )
+        })?;
+        let path = root
+            .join(folder)
+            .join(name)
+            .join("Forms")
+            .join(format!("{form}.xml"));
+        let text = read_xml_text(&path)?;
+        let doc = xml::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let form_uuid = doc
+            .children
+            .iter()
+            .find_map(|c| c.attr("uuid"))
+            .map(str::to_string)
+            .ok_or_else(|| format!("{}: нет uuid формы", path.display()))?;
+        self.add_metadata_ref(
+            form_uuid.clone(),
+            "2",
+            vec![
+                (owner_class.to_string(), name.to_string()),
+                (form_class.to_string(), form.to_string()),
+            ],
+        );
+        Ok(form_uuid)
+    }
+
+    fn resolve_design_time_ref(&mut self, value: &str, what: &str) -> Result<Node, String> {
+        let parts: Vec<&str> = value.trim().split('.').collect();
+        if parts.len() != 3 || parts[2] != "EmptyRef" {
+            return Err(format!(
+                "{what}: DesignTimeRef '{value}' не поддержан (поддержаны Catalog/Document/Enum .<Имя>.EmptyRef)"
+            ));
+        }
+        let type_name = match parts[0] {
+            "Catalog" => format!("CatalogRef.{}", parts[1]),
+            "Document" => format!("DocumentRef.{}", parts[1]),
+            "Enum" => format!("EnumRef.{}", parts[1]),
+            other => {
+                return Err(format!(
+                    "{what}: DesignTimeRef '{value}': вид '{other}' не поддержан"
+                ));
+            }
+        };
+        let type_id = self.resolve_ref_type(&type_name, what)?;
+        Ok(Node::List(vec![
+            Node::string("#"),
+            Node::atom(DESIGN_TIME_REF_UUID),
+            Node::List(vec![
+                Node::atom("0"),
+                Node::atom(type_id),
+                Node::atom(ZERO_UUID),
+            ]),
+        ]))
+    }
+}
+
+fn leaf_prop(node: &XNode, what: &str) -> Result<String, String> {
+    if !node.children.is_empty() {
+        return Err(format!("{what}: вложенные элементы не поддержаны"));
+    }
+    if !node.attrs.is_empty() {
+        return Err(format!("{what}: атрибуты не поддержаны"));
+    }
+    Ok(node.deep_text_trim())
+}
+
+fn ensure_empty_prop(node: &XNode, what: &str) -> Result<(), String> {
+    if node.children.is_empty() && node.attrs.is_empty() && node.deep_text_trim().is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{what}: непустое значение не поддержано"))
+    }
+}
+
+fn parse_qualifier_map(
+    q: &XNode,
+    allowed: &[&str],
+    what: &str,
+) -> Result<Vec<(String, String)>, String> {
+    if !q.attrs.is_empty() {
+        return Err(format!("{what}: атрибуты не поддержаны"));
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for c in &q.children {
+        if !allowed.contains(&c.local.as_str()) {
+            return Err(format!("{what}: свойство <{}> не поддержано", c.local));
+        }
+        if out.iter().any(|(k, _)| k == &c.local) {
+            return Err(format!("{what}.{}: указано дважды", c.local));
+        }
+        let v = leaf_prop(c, &format!("{what}.{}", c.local))?;
+        out.push((c.local.clone(), v));
+    }
+    Ok(out)
+}
+
+fn qual_value<'a>(map: &'a [(String, String)], tag: &str, what: &str) -> Result<&'a str, String> {
+    map.iter()
+        .find(|(k, _)| k == tag)
+        .map(|(_, v)| v.as_str())
+        .ok_or_else(|| format!("{what}: нет {tag}"))
+}
+
+fn parse_u32_qual(value: &str, what: &str) -> Result<u32, String> {
+    value
+        .parse::<u32>()
+        .map_err(|_| format!("{what}: '{value}' не число"))
+}
+
+fn parse_attribute_type(node: &XNode, ctx: &mut MetaCtx, attr_name: &str) -> Result<Node, String> {
+    let what = if attr_name.is_empty() {
+        "Attribute.Type".to_string()
+    } else {
+        format!("Attribute '{attr_name}'.Type")
+    };
+    let mut types: Vec<String> = Vec::new();
     let mut string_q: Option<&XNode> = None;
     let mut number_q: Option<&XNode> = None;
     let mut date_q: Option<&XNode> = None;
     for ch in &node.children {
         match ch.local.as_str() {
             "Type" => {
-                if v8_type.is_some() {
-                    return Err("Attribute.Type: составной тип не поддержан".into());
+                let ty = leaf_prop(ch, &format!("{what}.Type"))?;
+                if ty.is_empty() {
+                    return Err(format!("{what}: пустой v8:Type"));
                 }
-                v8_type = Some(ch.deep_text_trim());
+                if types.contains(&ty) {
+                    return Err(format!("{what}: тип '{ty}' указан дважды"));
+                }
+                types.push(ty);
             }
-            "StringQualifiers" => string_q = Some(ch),
-            "NumberQualifiers" => number_q = Some(ch),
-            "DateQualifiers" => date_q = Some(ch),
+            "StringQualifiers" => {
+                if string_q.is_some() {
+                    return Err(format!("{what}: StringQualifiers указан дважды"));
+                }
+                string_q = Some(ch);
+            }
+            "NumberQualifiers" => {
+                if number_q.is_some() {
+                    return Err(format!("{what}: NumberQualifiers указан дважды"));
+                }
+                number_q = Some(ch);
+            }
+            "DateQualifiers" => {
+                if date_q.is_some() {
+                    return Err(format!("{what}: DateQualifiers указан дважды"));
+                }
+                date_q = Some(ch);
+            }
+            other => {
+                return Err(format!("{what}: квалификатор <{other}> не поддержан"));
+            }
+        }
+    }
+    if types.is_empty() {
+        return Err(format!("{what}: нет v8:Type"));
+    }
+    let mut uses_string = false;
+    let mut uses_number = false;
+    let mut uses_date = false;
+    let mut patterns: Vec<(String, Node)> = Vec::new();
+    for ty in &types {
+        match ty.as_str() {
+            "xs:string" => {
+                uses_string = true;
+                let q = string_q
+                    .ok_or_else(|| format!("{what}: для xs:string нет StringQualifiers"))?;
+                let qwhat = format!("{what}.StringQualifiers");
+                let map = parse_qualifier_map(q, &["Length", "AllowedLength"], &qwhat)?;
+                let len = qual_value(&map, "Length", &qwhat)?;
+                let len_num = parse_u32_qual(len, &format!("{qwhat}.Length"))?;
+                let allowed = qual_value(&map, "AllowedLength", &qwhat)?;
+                let allowed_code = match allowed {
+                    "Variable" => "1",
+                    "Fixed" => "0",
+                    other => {
+                        return Err(format!(
+                            "{what}: StringQualifiers.AllowedLength: '{other}' не поддержано (Variable/Fixed)"
+                        ));
+                    }
+                };
+                let pattern = if len_num == 0 {
+                    Node::List(vec![Node::string("S")])
+                } else {
+                    Node::List(vec![
+                        Node::string("S"),
+                        Node::atom(len_num.to_string()),
+                        Node::atom(allowed_code),
+                    ])
+                };
+                patterns.push((TYPE_CLSID_STRING.to_string(), pattern));
+            }
+            "xs:decimal" => {
+                uses_number = true;
+                let q = number_q
+                    .ok_or_else(|| format!("{what}: для xs:decimal нет NumberQualifiers"))?;
+                let qwhat = format!("{what}.NumberQualifiers");
+                let map =
+                    parse_qualifier_map(q, &["Digits", "FractionDigits", "AllowedSign"], &qwhat)?;
+                let digits = qual_value(&map, "Digits", &qwhat)?;
+                let digits = parse_u32_qual(digits, &format!("{qwhat}.Digits"))?;
+                let frac = qual_value(&map, "FractionDigits", &qwhat)?;
+                let frac = parse_u32_qual(frac, &format!("{qwhat}.FractionDigits"))?;
+                let sign = qual_value(&map, "AllowedSign", &qwhat)?;
+                let sign_code = match sign {
+                    "Any" => "0",
+                    "Nonnegative" => "1",
+                    other => {
+                        return Err(format!(
+                            "{what}: NumberQualifiers.AllowedSign: '{other}' не поддержано (Any/Nonnegative)"
+                        ));
+                    }
+                };
+                patterns.push((
+                    TYPE_CLSID_DECIMAL.to_string(),
+                    Node::List(vec![
+                        Node::string("N"),
+                        Node::atom(digits.to_string()),
+                        Node::atom(frac.to_string()),
+                        Node::atom(sign_code),
+                    ]),
+                ));
+            }
+            "xs:dateTime" => {
+                uses_date = true;
+                let q =
+                    date_q.ok_or_else(|| format!("{what}: для xs:dateTime нет DateQualifiers"))?;
+                let qwhat = format!("{what}.DateQualifiers");
+                let map = parse_qualifier_map(q, &["DateFractions"], &qwhat)?;
+                let frac = qual_value(&map, "DateFractions", &qwhat)?;
+                let pattern = match frac {
+                    "DateTime" => Node::List(vec![Node::string("D")]),
+                    "Date" => Node::List(vec![Node::string("D"), Node::string("D")]),
+                    "Time" => Node::List(vec![Node::string("D"), Node::string("T")]),
+                    other => {
+                        return Err(format!(
+                            "{what}: DateQualifiers.DateFractions: '{other}' не поддержано (DateTime/Date/Time)"
+                        ));
+                    }
+                };
+                patterns.push((TYPE_CLSID_DATETIME.to_string(), pattern));
+            }
+            "xs:boolean" => {
+                patterns.push((
+                    TYPE_CLSID_BOOLEAN.to_string(),
+                    Node::List(vec![Node::string("B")]),
+                ));
+            }
+            other if other.starts_with("cfg:") => {
+                let ref_name = &other["cfg:".len()..];
+                let prefix = ref_name.split_once('.').map(|(p, _)| p).unwrap_or("");
+                if !matches!(prefix, "CatalogRef" | "DocumentRef" | "EnumRef") {
+                    return Err(format!(
+                        "{what}: тип '{other}' не поддержан (поддержаны xs:string/xs:decimal/xs:dateTime/xs:boolean и cfg:CatalogRef/DocumentRef/EnumRef)"
+                    ));
+                }
+                let type_id = ctx.resolve_ref_type(ref_name, &what)?;
+                patterns.push((
+                    type_id.clone(),
+                    Node::List(vec![Node::string("#"), Node::atom(type_id)]),
+                ));
+            }
             other => {
                 return Err(format!(
-                    "Attribute.Type: квалификатор <{other}> не поддержан"
+                    "{what}: тип '{other}' не поддержан (поддержаны xs:string/xs:decimal/xs:dateTime/xs:boolean и cfg:CatalogRef/DocumentRef/EnumRef)"
                 ));
             }
         }
     }
-    let ty = v8_type.ok_or("Attribute.Type: нет v8:Type")?;
-    fn require_qual<'a>(q: Option<&'a XNode>, ty: &str, what: &str) -> Result<&'a XNode, String> {
-        q.ok_or_else(|| format!("Attribute.Type: для {ty} нет {what}"))
+    if string_q.is_some() && !uses_string {
+        return Err(format!("{what}: лишний StringQualifiers"));
     }
-    match ty.as_str() {
-        "xs:string" => {
-            let q = require_qual(string_q, &ty, "StringQualifiers")?;
-            for c in &q.children {
-                if !matches!(c.local.as_str(), "Length" | "AllowedLength") {
-                    return Err(format!(
-                        "Attribute.Type.StringQualifiers: свойство <{}> не поддержано",
-                        c.local
-                    ));
-                }
-            }
-            let len = q
-                .child("Length")
-                .ok_or("StringQualifiers: нет Length")?
-                .deep_text_trim();
-            let len_num: u32 = len
-                .parse()
-                .map_err(|_| format!("StringQualifiers.Length: '{len}' не число"))?;
-            let allowed = q
-                .child("AllowedLength")
-                .ok_or("StringQualifiers: нет AllowedLength")?
-                .deep_text_trim();
-            let allowed_code = match allowed.as_str() {
-                "Variable" => "1",
-                other => {
-                    return Err(format!(
-                        "StringQualifiers.AllowedLength: '{other}' не проверено (поддержано Variable)"
-                    ));
-                }
-            };
-            Ok(Node::List(vec![
-                Node::string("S"),
-                Node::atom(len_num.to_string()),
-                Node::atom(allowed_code),
-            ]))
-        }
-        "xs:decimal" => {
-            let q = require_qual(number_q, &ty, "NumberQualifiers")?;
-            for c in &q.children {
-                if !matches!(
-                    c.local.as_str(),
-                    "Digits" | "FractionDigits" | "AllowedSign"
-                ) {
-                    return Err(format!(
-                        "Attribute.Type.NumberQualifiers: свойство <{}> не поддержано",
-                        c.local
-                    ));
-                }
-            }
-            let digits: u32 = q
-                .child("Digits")
-                .ok_or("NumberQualifiers: нет Digits")?
-                .deep_text_trim()
-                .parse()
-                .map_err(|_| "NumberQualifiers.Digits: не число".to_string())?;
-            let frac: u32 = q
-                .child("FractionDigits")
-                .ok_or("NumberQualifiers: нет FractionDigits")?
-                .deep_text_trim()
-                .parse()
-                .map_err(|_| "NumberQualifiers.FractionDigits: не число".to_string())?;
-            let sign = q
-                .child("AllowedSign")
-                .ok_or("NumberQualifiers: нет AllowedSign")?
-                .deep_text_trim();
-            let sign_code = match sign.as_str() {
-                "Any" => "0",
-                other => {
-                    return Err(format!(
-                        "NumberQualifiers.AllowedSign: '{other}' не проверено (поддержано Any)"
-                    ));
-                }
-            };
-            Ok(Node::List(vec![
-                Node::string("N"),
-                Node::atom(digits.to_string()),
-                Node::atom(frac.to_string()),
-                Node::atom(sign_code),
-            ]))
-        }
-        "xs:dateTime" => {
-            let q = require_qual(date_q, &ty, "DateQualifiers")?;
-            let frac = q
-                .child("DateFractions")
-                .ok_or("DateQualifiers: нет DateFractions")?
-                .deep_text_trim();
-            match frac.as_str() {
-                "DateTime" => Ok(Node::List(vec![Node::string("D")])),
-                other => Err(format!(
-                    "DateQualifiers.DateFractions: '{other}' не проверено (поддержано DateTime)"
-                )),
-            }
-        }
-        "xs:boolean" => {
-            if string_q.is_some() || number_q.is_some() || date_q.is_some() {
-                return Err("Attribute.Type: лишние квалификаторы для xs:boolean".into());
-            }
-            Ok(Node::List(vec![Node::string("B")]))
-        }
-        other => Err(format!(
-            "Attribute.Type: тип '{other}' не поддержан (поддержаны xs:string/xs:decimal/xs:dateTime/xs:boolean)"
-        )),
+    if number_q.is_some() && !uses_number {
+        return Err(format!("{what}: лишний NumberQualifiers"));
     }
+    if date_q.is_some() && !uses_date {
+        return Err(format!("{what}: лишний DateQualifiers"));
+    }
+    patterns.sort_by_key(|(key, _)| key.to_ascii_lowercase());
+    let mut out = vec![Node::string("Pattern")];
+    for (_, p) in patterns {
+        out.push(p);
+    }
+    Ok(Node::List(out))
 }
 
-fn is_empty_node(node: &XNode) -> Result<bool, String> {
-    if node.children.is_empty() && node.deep_text_trim().is_empty() {
-        Ok(true)
-    } else {
-        Err(String::new())
-    }
-}
-
-fn parse_attribute(el: &XNode) -> Result<AttributeDef, String> {
+fn parse_attribute(el: &XNode, ctx: &mut MetaCtx) -> Result<AttributeDef, String> {
     let uuid = el.attr("uuid").ok_or("Attribute: нет uuid")?.to_string();
     for c in &el.children {
         if c.local != "Properties" {
@@ -1042,6 +1354,23 @@ fn parse_attribute(el: &XNode) -> Result<AttributeDef, String> {
     let mut synonym = Vec::new();
     let mut comment = String::new();
     let mut type_node: Option<Node> = None;
+    let mut password_mode = false;
+    let mut format = Vec::new();
+    let mut tooltip = Vec::new();
+    let mut mark_negatives = false;
+    let mut mask = String::new();
+    let mut multiline = false;
+    let mut min_value = Node::List(vec![Node::string("U")]);
+    let mut max_value = Node::List(vec![Node::string("U")]);
+    let mut choice_folders_and_items = "0".to_string();
+    let mut choice_form = ZERO_UUID.to_string();
+    let mut quick_choice = "2".to_string();
+    let mut fill_checking = "0".to_string();
+    let mut choice_parameters = Node::List(vec![Node::atom("0"), Node::atom("0")]);
+    let mut extended_edit = false;
+    let mut edit_format = Vec::new();
+    let mut create_on_input = "0".to_string();
+    let mut choice_history_on_input = "0".to_string();
     let mut seen = std::collections::HashSet::new();
     for c in &props.children {
         if !seen.insert(c.local.clone()) {
@@ -1052,81 +1381,154 @@ fn parse_attribute(el: &XNode) -> Result<AttributeDef, String> {
         }
         match c.local.as_str() {
             "Name" => name = c.deep_text_trim(),
-            "Synonym" => synonym = form::parse_lstr(Some(c)),
+            "Synonym" => {
+                synonym = form::parse_lstr_strict(c, &format!("Attribute '{name}': Synonym"))?
+            }
             "Comment" => comment = c.deep_text_trim(),
-            "Type" => type_node = Some(parse_attribute_type(c)?),
-            "PasswordMode" | "MarkNegatives" | "MultiLine" | "ExtendedEdit" => {
-                let v = c.deep_text_trim();
-                if v != "false" {
-                    return Err(format!(
-                        "Attribute '{name}': {}='{v}' не проверено (поддержано false)",
-                        c.local
-                    ));
-                }
+            "Type" => type_node = Some(parse_attribute_type(c, ctx, &name)?),
+            "PasswordMode" => {
+                password_mode = parse_bool_strict(c, &format!("Attribute '{name}': PasswordMode"))?
             }
-            "Format"
-            | "EditFormat"
-            | "ToolTip"
-            | "Mask"
-            | "ChoiceParameterLinks"
-            | "ChoiceParameters"
-            | "ChoiceForm"
-            | "LinkByType" => {
-                if !is_empty_node(c).unwrap_or(false) {
-                    return Err(format!(
-                        "Attribute '{name}': непустое {} не поддержано",
-                        c.local
-                    ));
-                }
+            "Format" => {
+                format = form::parse_lstr_strict(c, &format!("Attribute '{name}': Format"))?
             }
-            "MinValue" | "MaxValue" => {
-                let nil = c.attr("nil") == Some("true");
-                if !nil || !is_empty_node(c).unwrap_or(false) {
-                    return Err(format!(
-                        "Attribute '{name}': {} поддержано только пустым xsi:nil",
-                        c.local
-                    ));
-                }
+            "EditFormat" => {
+                edit_format =
+                    form::parse_lstr_strict(c, &format!("Attribute '{name}': EditFormat"))?
+            }
+            "ToolTip" => {
+                tooltip = form::parse_lstr_strict(c, &format!("Attribute '{name}': ToolTip"))?
+            }
+            "MarkNegatives" => {
+                mark_negatives =
+                    parse_bool_strict(c, &format!("Attribute '{name}': MarkNegatives"))?
+            }
+            "Mask" => mask = leaf_prop(c, &format!("Attribute '{name}': Mask"))?,
+            "MultiLine" => {
+                multiline = parse_bool_strict(c, &format!("Attribute '{name}': MultiLine"))?
+            }
+            "ExtendedEdit" => {
+                extended_edit = parse_bool_strict(c, &format!("Attribute '{name}': ExtendedEdit"))?
+            }
+            "MinValue" => {
+                min_value = parse_min_max_value(c, &format!("Attribute '{name}': MinValue"))?
+            }
+            "MaxValue" => {
+                max_value = parse_min_max_value(c, &format!("Attribute '{name}': MaxValue"))?
             }
             "FillChecking" => {
                 let v = c.deep_text_trim();
-                if v != "DontCheck" {
-                    return Err(format!(
-                        "Attribute '{name}': FillChecking='{v}' не проверено (поддержано DontCheck)"
-                    ));
+                fill_checking = match v.as_str() {
+                    "DontCheck" => "0",
+                    "ShowError" => "1",
+                    other => {
+                        return Err(format!(
+                            "Attribute '{name}': FillChecking='{other}' не поддержано (DontCheck/ShowError)"
+                        ));
+                    }
                 }
+                .to_string();
             }
             "ChoiceFoldersAndItems" => {
                 let v = c.deep_text_trim();
-                if v != "Items" {
+                choice_folders_and_items = match v.as_str() {
+                    "Items" => "0",
+                    "FoldersAndItems" => "2",
+                    "Folders" => {
+                        return Err(format!(
+                            "Attribute '{name}': ChoiceFoldersAndItems='Folders' не проверено (fail-closed; проверены Items и FoldersAndItems)"
+                        ));
+                    }
+                    other => {
+                        return Err(format!(
+                            "Attribute '{name}': ChoiceFoldersAndItems='{other}' не поддержано (Items/FoldersAndItems)"
+                        ));
+                    }
+                }
+                .to_string();
+            }
+            "QuickChoice" => {
+                let v = c.deep_text_trim();
+                quick_choice = match v.as_str() {
+                    "DontUse" => "0",
+                    "Use" => "1",
+                    "Auto" => "2",
+                    other => {
+                        return Err(format!(
+                            "Attribute '{name}': QuickChoice='{other}' не поддержано (DontUse/Use/Auto; булево значение отвергается)"
+                        ));
+                    }
+                }
+                .to_string();
+            }
+            "CreateOnInput" => {
+                let v = c.deep_text_trim();
+                create_on_input = match v.as_str() {
+                    "Auto" => "0",
+                    "Use" => "2",
+                    other => {
+                        return Err(format!(
+                            "Attribute '{name}': CreateOnInput='{other}' не проверено (поддержаны Auto/Use)"
+                        ));
+                    }
+                }
+                .to_string();
+            }
+            "ChoiceHistoryOnInput" => {
+                let v = c.deep_text_trim();
+                choice_history_on_input = match v.as_str() {
+                    "Auto" => "0",
+                    "DontUse" => "1",
+                    other => {
+                        return Err(format!(
+                            "Attribute '{name}': ChoiceHistoryOnInput='{other}' не проверено (поддержаны Auto/DontUse)"
+                        ));
+                    }
+                }
+                .to_string();
+            }
+            "ChoiceParameterLinks" => {
+                if !c.children.is_empty() || !c.deep_text_trim().is_empty() || !c.attrs.is_empty() {
                     return Err(format!(
-                        "Attribute '{name}': ChoiceFoldersAndItems='{v}' не проверено (поддержано Items)"
+                        "Attribute '{name}': ChoiceParameterLinks: синтаксис не установлен (fail-closed)"
                     ));
                 }
             }
-            "QuickChoice" | "CreateOnInput" | "ChoiceHistoryOnInput" => {
-                let v = c.deep_text_trim();
-                if v != "Auto" {
-                    return Err(format!(
-                        "Attribute '{name}': {}='{v}' не проверено (поддержано Auto)",
-                        c.local
-                    ));
+            "ChoiceParameters" => {
+                if c.children.is_empty() && c.deep_text_trim().is_empty() && c.attrs.is_empty() {
+                    choice_parameters = Node::List(vec![Node::atom("0"), Node::atom("0")]);
+                } else {
+                    choice_parameters = parse_choice_parameters(c, ctx, &name)?;
                 }
+            }
+            "ChoiceForm" => {
+                let v = leaf_prop(c, &format!("Attribute '{name}': ChoiceForm"))?;
+                choice_form =
+                    ctx.resolve_choice_form(&v, &format!("Attribute '{name}': ChoiceForm"))?;
+            }
+            "LinkByType" => {
+                ensure_empty_prop(c, &format!("Attribute '{name}': LinkByType"))?;
             }
             "FillFromFillingValue" => {
-                let v = c.deep_text_trim();
-                if v != "false" {
-                    return Err(format!(
-                        "Attribute '{name}': FillFromFillingValue='{v}' не поддержано"
-                    ));
-                }
+                return Err(format!(
+                    "Attribute '{name}': свойство FillFromFillingValue не входит в состав объекта метаданных Attribute (отвергается платформой 1С)"
+                ));
             }
             "FillValue" => {
-                if !is_empty_node(c).unwrap_or(false) {
-                    return Err(format!(
-                        "Attribute '{name}': непустое FillValue не поддержано"
-                    ));
-                }
+                return Err(format!(
+                    "Attribute '{name}': свойство FillValue не входит в состав объекта метаданных Attribute (отвергается платформой 1С)"
+                ));
+            }
+            "Use" => {
+                return Err(format!(
+                    "Attribute '{name}': свойство Use не входит в состав объекта метаданных Attribute (отвергается платформой 1С)"
+                ));
+            }
+            "Indexing" | "FullTextSearch" | "DataHistory" => {
+                // Платформа 1С пишет предупреждение «не входит в состав объекта
+                // метаданных Attribute», но сборку продолжает и свойство не
+                // сохраняет. Принимаем и игнорируем (см. docs/development.md).
+                let _ = leaf_prop(c, &format!("Attribute '{name}': {}", c.local))?;
             }
             other => {
                 return Err(format!(
@@ -1145,7 +1547,159 @@ fn parse_attribute(el: &XNode) -> Result<AttributeDef, String> {
         synonym,
         comment,
         type_node,
+        password_mode,
+        format,
+        tooltip,
+        mark_negatives,
+        mask,
+        multiline,
+        min_value,
+        max_value,
+        choice_folders_and_items,
+        choice_form,
+        quick_choice,
+        fill_checking,
+        choice_parameters,
+        extended_edit,
+        edit_format,
+        create_on_input,
+        choice_history_on_input,
     })
+}
+
+fn parse_choice_parameters(
+    node: &XNode,
+    ctx: &mut MetaCtx,
+    attr_name: &str,
+) -> Result<Node, String> {
+    let what = format!("Attribute '{attr_name}': ChoiceParameters");
+    if !node.attrs.is_empty() {
+        return Err(format!("{what}: атрибуты не поддержаны"));
+    }
+    if !node.text.trim().is_empty() {
+        return Err(format!("{what}: неожиданный текст вне app:item"));
+    }
+    let mut pairs: Vec<(String, Node)> = Vec::new();
+    for item in &node.children {
+        if item.local != "item" {
+            return Err(format!(
+                "{what}: элемент <{}> не поддержан (ожидался app:item)",
+                item.local
+            ));
+        }
+        if item.attrs.len() != 1 || item.attrs[0].local != "name" {
+            return Err(format!("{what}: у app:item поддержан только атрибут name"));
+        }
+        let param_name = item.attrs[0].value.clone();
+        if param_name.is_empty() {
+            return Err(format!("{what}: пустое имя параметра"));
+        }
+        if !item.text.trim().is_empty() || item.children.len() != 1 {
+            return Err(format!(
+                "{what}: app:item '{param_name}' должен содержать ровно один app:value"
+            ));
+        }
+        let value = &item.children[0];
+        if value.local != "value" || !value.children.is_empty() {
+            return Err(format!(
+                "{what}: элемент <{}> не поддержан (ожидался app:value)",
+                value.local
+            ));
+        }
+        let mut xsi_type: Option<&str> = None;
+        for a in &value.attrs {
+            if a.ns == xml::NS_XSI && a.local == "type" {
+                xsi_type = Some(a.value.as_str());
+            } else {
+                return Err(format!(
+                    "{what}: атрибут '{}' у app:value не поддержан",
+                    a.local
+                ));
+            }
+        }
+        let xsi_type = xsi_type.ok_or_else(|| format!("{what}: у app:value нет xsi:type"))?;
+        if xsi_type != "xr:DesignTimeRef" {
+            return Err(format!(
+                "{what}: xsi:type '{xsi_type}' не поддержан (поддержан xr:DesignTimeRef)"
+            ));
+        }
+        let design_ref = ctx.resolve_design_time_ref(&value.deep_text_trim(), &what)?;
+        pairs.push((param_name, design_ref));
+    }
+    let mut out = vec![Node::atom("0"), Node::atom(pairs.len().to_string())];
+    for (param_name, design_ref) in pairs {
+        out.push(Node::string(param_name));
+        out.push(design_ref);
+    }
+    Ok(Node::List(out))
+}
+
+fn parse_min_max_value(node: &XNode, what: &str) -> Result<Node, String> {
+    if !node.children.is_empty() {
+        return Err(format!("{what}: вложенные элементы не поддержаны"));
+    }
+    let mut nil = false;
+    let mut xsi_type: Option<&str> = None;
+    for a in &node.attrs {
+        if a.ns == xml::NS_XSI && a.local == "nil" && a.value == "true" {
+            nil = true;
+        } else if a.ns == xml::NS_XSI && a.local == "type" {
+            xsi_type = Some(a.value.as_str());
+        } else {
+            return Err(format!("{what}: атрибут '{}' не поддержан", a.local));
+        }
+    }
+    let raw = node.deep_text_trim();
+    if nil {
+        if xsi_type.is_some() || !raw.is_empty() {
+            return Err(format!(
+                "{what}: xsi:nil=\"true\" не сочетается с типом или значением"
+            ));
+        }
+        return Ok(Node::List(vec![Node::string("U")]));
+    }
+    let ty = xsi_type.ok_or_else(|| {
+        format!("{what}: ожидался xsi:nil=\"true\" или xsi:type xs:decimal/xs:dateTime")
+    })?;
+    match ty {
+        "xs:decimal" => {
+            if raw.is_empty() {
+                return Err(format!("{what}: пустое значение xs:decimal"));
+            }
+            let value = if let Ok(i) = raw.parse::<i64>() {
+                i.to_string()
+            } else if raw.parse::<f64>().is_ok() {
+                raw.clone()
+            } else {
+                return Err(format!("{what}: '{raw}' не число"));
+            };
+            Ok(Node::List(vec![Node::string("N"), Node::atom(value)]))
+        }
+        "xs:dateTime" => {
+            let digits = parse_datetime_digits(&raw, what)?;
+            Ok(Node::List(vec![Node::string("D"), Node::atom(digits)]))
+        }
+        other => Err(format!(
+            "{what}: xsi:type '{other}' не поддержан (xs:decimal/xs:dateTime)"
+        )),
+    }
+}
+
+fn parse_datetime_digits(raw: &str, what: &str) -> Result<String, String> {
+    let b = raw.as_bytes();
+    if b.len() != 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b.iter()
+            .enumerate()
+            .any(|(i, c)| !matches!(i, 4 | 7 | 10 | 13 | 16) && !c.is_ascii_digit())
+    {
+        return Err(format!("{what}: '{raw}' не в формате ГГГГ-ММ-ДДTЧЧ:ММ:СС"));
+    }
+    Ok(raw.chars().filter(|c| c.is_ascii_digit()).collect())
 }
 
 fn attribute_item(attr: &AttributeDef) -> Node {
@@ -1154,29 +1708,29 @@ fn attribute_item(attr: &AttributeDef) -> Node {
         Node::List(vec![
             Node::atom("2"),
             meta_name_block(&attr.uuid, &attr.name, &attr.synonym, &attr.comment),
-            Node::List(vec![Node::string("Pattern"), attr.type_node.clone()]),
+            attr.type_node.clone(),
         ]),
-        Node::atom("0"),
-        Node::List(vec![Node::atom("0")]),
-        Node::List(vec![Node::atom("0")]),
-        Node::atom("0"),
-        Node::string(""),
-        Node::atom("0"),
-        Node::List(vec![Node::string("U")]),
-        Node::List(vec![Node::string("U")]),
-        Node::atom("0"),
-        Node::atom(ZERO_UUID),
-        Node::atom("2"),
-        Node::atom("0"),
+        Node::atom(if attr.password_mode { "1" } else { "0" }),
+        form::lstr_meta(&attr.format),
+        form::lstr_meta(&attr.tooltip),
+        Node::atom(if attr.mark_negatives { "1" } else { "0" }),
+        Node::string(attr.mask.clone()),
+        Node::atom(if attr.multiline { "1" } else { "0" }),
+        attr.min_value.clone(),
+        attr.max_value.clone(),
+        Node::atom(attr.choice_folders_and_items.clone()),
+        Node::atom(attr.choice_form.clone()),
+        Node::atom(attr.quick_choice.clone()),
+        Node::atom(attr.fill_checking.clone()),
         Node::List(vec![Node::atom("5006"), Node::atom("0")]),
         Node::List(vec![Node::atom("3"), Node::atom("0"), Node::atom("0")]),
-        Node::List(vec![Node::atom("0"), Node::atom("0")]),
-        Node::atom("0"),
-        Node::List(vec![Node::atom("0")]),
+        attr.choice_parameters.clone(),
+        Node::atom(if attr.extended_edit { "1" } else { "0" }),
+        form::lstr_meta(&attr.edit_format),
         Node::List(vec![Node::string("S"), Node::string("")]),
         Node::atom("0"),
-        Node::atom("0"),
-        Node::atom("0"),
+        Node::atom(attr.create_on_input.clone()),
+        Node::atom(attr.choice_history_on_input.clone()),
     ]);
     Node::List(vec![
         Node::List(vec![Node::atom("0"), inner]),
@@ -1184,7 +1738,7 @@ fn attribute_item(attr: &AttributeDef) -> Node {
     ])
 }
 
-fn parse_tabular_section(el: &XNode) -> Result<TabularSectionDef, String> {
+fn parse_tabular_section(el: &XNode, ctx: &mut MetaCtx) -> Result<TabularSectionDef, String> {
     let uuid = el
         .attr("uuid")
         .ok_or("TabularSection: нет uuid")?
@@ -1208,6 +1762,8 @@ fn parse_tabular_section(el: &XNode) -> Result<TabularSectionDef, String> {
     let mut name = String::new();
     let mut synonym = Vec::new();
     let mut comment = String::new();
+    let mut tooltip = Vec::new();
+    let mut fill_checking = "0".to_string();
     let mut seen = std::collections::HashSet::new();
     for c in &props.children {
         if !seen.insert(c.local.clone()) {
@@ -1218,26 +1774,29 @@ fn parse_tabular_section(el: &XNode) -> Result<TabularSectionDef, String> {
         }
         match c.local.as_str() {
             "Name" => name = c.deep_text_trim(),
-            "Synonym" => synonym = form::parse_lstr(Some(c)),
+            "Synonym" => {
+                synonym = form::parse_lstr_strict(c, &format!("TabularSection '{name}': Synonym"))?
+            }
             "Comment" => comment = c.deep_text_trim(),
             "ToolTip" => {
-                if !is_empty_node(c).unwrap_or(false) {
-                    return Err(format!(
-                        "TabularSection '{name}': непустое ToolTip не поддержано"
-                    ));
-                }
+                tooltip = form::parse_lstr_strict(c, &format!("TabularSection '{name}': ToolTip"))?
             }
             "FillChecking" => {
                 let v = c.deep_text_trim();
-                if v != "DontCheck" {
-                    return Err(format!(
-                        "TabularSection '{name}': FillChecking='{v}' не проверено (поддержано DontCheck)"
-                    ));
+                fill_checking = match v.as_str() {
+                    "DontCheck" => "0",
+                    "ShowError" => "1",
+                    other => {
+                        return Err(format!(
+                            "TabularSection '{name}': FillChecking='{other}' не поддержано (DontCheck/ShowError)"
+                        ));
+                    }
                 }
+                .to_string();
             }
             "Use" => {
                 return Err(format!(
-                    "TabularSection '{name}': свойство Use не допускается платформой 1С"
+                    "TabularSection '{name}': свойство Use не допускается платформой 1С (не входит в состав объекта метаданных TabularSection)"
                 ));
             }
             other => {
@@ -1285,7 +1844,7 @@ fn parse_tabular_section(el: &XNode) -> Result<TabularSectionDef, String> {
     if let Some(ch) = children {
         for c in &ch.children {
             match c.local.as_str() {
-                "Attribute" => attributes.push(parse_attribute(c)?),
+                "Attribute" => attributes.push(parse_attribute(c, ctx)?),
                 other => {
                     return Err(format!(
                         "TabularSection '{name}': дочерний объект '{other}' не поддержан"
@@ -1299,6 +1858,8 @@ fn parse_tabular_section(el: &XNode) -> Result<TabularSectionDef, String> {
         name,
         synonym,
         comment,
+        tooltip,
+        fill_checking,
         type_id,
         value_id,
         row_type_id,
@@ -1378,25 +1939,33 @@ fn parse_template(
     let kind = match ttype.as_deref() {
         Some("SpreadsheetDocument") => TemplateKind::SpreadsheetDocument,
         Some("BinaryData") => TemplateKind::BinaryData,
+        Some("HTMLDocument") => TemplateKind::HtmlDocument,
         Some("TextDocument") => TemplateKind::TextDocument,
         Some("DataCompositionSchema") => TemplateKind::DataCompositionSchema,
+        Some("DataCompositionAppearanceTemplate") => {
+            TemplateKind::DataCompositionAppearanceTemplate
+        }
+        Some("AddIn") => TemplateKind::AddIn,
+        Some("GeographicalMap") => {
+            return Err(format!(
+                "Template '{name}': TemplateType 'GeographicalMap' не поддержан (платформа отвергает значение)"
+            ));
+        }
         Some(other) => {
             return Err(format!(
-                "Template '{name}': TemplateType '{other}' не поддержан (SpreadsheetDocument/BinaryData/TextDocument/DataCompositionSchema)"
+                "Template '{name}': TemplateType '{other}' не поддержан (SpreadsheetDocument/BinaryData/HTMLDocument/TextDocument/DataCompositionSchema/DataCompositionAppearanceTemplate/AddIn)"
             ));
         }
         None => return Err(format!("Template '{name}': нет TemplateType")),
     };
-    let payload_path = base_dir
-        .join("Templates")
-        .join(name)
-        .join("Ext")
-        .join(format!("Template.{}", kind.ext()));
+    let tpl_ext_dir = base_dir.join("Templates").join(name).join("Ext");
     let payload = match kind {
         TemplateKind::TextDocument => {
+            let payload_path = tpl_ext_dir.join("Template.txt");
             std::fs::read(&payload_path).map_err(|e| format!("{}: {e}", payload_path.display()))?
         }
-        TemplateKind::BinaryData => {
+        TemplateKind::BinaryData | TemplateKind::AddIn => {
+            let payload_path = tpl_ext_dir.join("Template.bin");
             let bytes = std::fs::read(&payload_path)
                 .map_err(|e| format!("{}: {e}", payload_path.display()))?;
             let node = Node::List(vec![
@@ -1408,12 +1977,78 @@ fn parse_template(
             ]);
             brace::write_file(&node)
         }
+        TemplateKind::HtmlDocument => {
+            let help_path = tpl_ext_dir.join("Template.xml");
+            if !help_path.is_file() {
+                let alt = tpl_ext_dir.join("Template.html");
+                if alt.is_file() {
+                    return Err(format!(
+                        "Template '{name}': HTMLDocument: найден только Ext/Template.html без Ext/Template.xml — вариант не поддержан (платформа игнорирует содержимое без списка страниц; fail-closed)"
+                    ));
+                }
+                return Err(format!(
+                    "Template '{name}': HTMLDocument: отсутствует {}",
+                    help_path.display()
+                ));
+            }
+            let help_text = read_xml_text(&help_path)?;
+            let help =
+                xml::parse(&help_text).map_err(|e| format!("{}: {e}", help_path.display()))?;
+            if help.local != "Help" {
+                return Err(format!(
+                    "{}: ожидался корень <Help>, получен <{}>",
+                    help_path.display(),
+                    help.local
+                ));
+            }
+            let mut pages = Vec::new();
+            for ch in &help.children {
+                if ch.local != "Page" || !ch.children.is_empty() {
+                    return Err(format!(
+                        "{}: элемент <{}> не поддержан (ожидались <Page>lang</Page>)",
+                        help_path.display(),
+                        ch.local
+                    ));
+                }
+                let lang = ch.deep_text_trim();
+                if lang.is_empty() {
+                    return Err(format!("{}: пустой <Page>", help_path.display()));
+                }
+                pages.push(lang);
+            }
+            if pages.len() != 1 {
+                return Err(format!(
+                    "Template '{name}': HTMLDocument: поддержана ровно одна страница (<Page>), получено {}",
+                    pages.len()
+                ));
+            }
+            let lang = &pages[0];
+            let html_path = tpl_ext_dir.join("Template").join(format!("{lang}.html"));
+            let html =
+                std::fs::read(&html_path).map_err(|e| format!("{}: {e}", html_path.display()))?;
+            let with_bom = canonicalize_html_document(&html)
+                .map_err(|e| format!("{}: {e}", html_path.display()))?;
+            let node = vec![
+                Node::atom("5"),
+                Node::atom("1"),
+                Node::string(lang.clone()),
+                Node::List(vec![Node::atom(format!(
+                    "#base64:{}",
+                    base64_encode(&with_bom)
+                ))]),
+                Node::atom("0"),
+            ];
+            brace::write_file(&Node::List(node))
+        }
         TemplateKind::SpreadsheetDocument => {
+            let payload_path = tpl_ext_dir.join("Template.xml");
             let text = read_xml_text(&payload_path)?;
-            crate::mxl::build_mxl_bytes(&text)
+            let platform_code = profile.layout.platform_version.parse::<u32>().unwrap_or(0);
+            crate::mxl::build_mxl_bytes_with_platform(&text, platform_code)
                 .map_err(|e| format!("{}: {e}", payload_path.display()))?
         }
         TemplateKind::DataCompositionSchema => {
+            let payload_path = tpl_ext_dir.join("Template.xml");
             let mut bytes = std::fs::read(&payload_path)
                 .map_err(|e| format!("{}: {e}", payload_path.display()))?;
             if !bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
@@ -1422,6 +2057,31 @@ fn parse_template(
                 bytes = with_bom;
             }
             bytes
+        }
+        TemplateKind::DataCompositionAppearanceTemplate => {
+            let payload_path = tpl_ext_dir.join("Template.xml");
+            let bytes = std::fs::read(&payload_path)
+                .map_err(|e| format!("{}: {e}", payload_path.display()))?;
+            let text = String::from_utf8(bytes)
+                .map_err(|e| format!("{}: не UTF-8: {e}", payload_path.display()))?;
+            let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let mut normalized = text
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .replace('\n', "\r\n");
+            let platform_code = profile.layout.platform_version.parse::<u32>().unwrap_or(0);
+            if platform_code >= 80501 {
+                const PAL: &str = "xmlns:pal=\"http://v8.1c.ru/8.1/data/ui/colors/palette\" ";
+                if !normalized.contains("xmlns:pal=")
+                    && let Some(pos) = normalized.find("xmlns:style=\"")
+                {
+                    normalized.insert_str(pos, PAL);
+                }
+            }
+            let mut out = Vec::with_capacity(normalized.len() + 3);
+            out.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+            out.extend_from_slice(normalized.as_bytes());
+            out
         }
     };
     Ok(TemplateDef {
@@ -1470,6 +2130,233 @@ fn base64_encode(data: &[u8]) -> String {
     out
 }
 
+fn canonicalize_html_document(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let text = std::str::from_utf8(raw).map_err(|e| format!("HTML не UTF-8: {e}"))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut stack: Vec<String> = Vec::new();
+    let mut pos = 0usize;
+    let bytes = text.as_bytes();
+    while pos < bytes.len() {
+        let lt = match text[pos..].find('<') {
+            Some(offset) => pos + offset,
+            None => {
+                let tail = &text[pos..];
+                if !(stack.is_empty() && tail.trim().is_empty()) {
+                    out.push_str(tail);
+                }
+                break;
+            }
+        };
+        if lt > pos {
+            let chunk = &text[pos..lt];
+            if !(stack.is_empty() && chunk.trim().is_empty()) {
+                out.push_str(chunk);
+            }
+        }
+        if text[lt..].starts_with("<!--") {
+            let end = text[lt + 4..]
+                .find("-->")
+                .map(|o| lt + 4 + o + 3)
+                .ok_or_else(|| "HTML: незакрытый комментарий".to_string())?;
+            out.push_str(&text[lt..end]);
+            pos = end;
+            continue;
+        }
+        if text[lt..].starts_with("<!") || text[lt..].starts_with("<?") {
+            let end = text[lt..]
+                .find('>')
+                .map(|o| lt + o + 1)
+                .ok_or_else(|| "HTML: незакрытая декларация".to_string())?;
+            out.push_str(&text[lt..end]);
+            pos = end;
+            continue;
+        }
+        if text[lt..].starts_with("</") {
+            let end = text[lt..]
+                .find('>')
+                .map(|o| lt + o + 1)
+                .ok_or_else(|| "HTML: незакрытый конечный тег".to_string())?;
+            let name = text[lt + 2..end - 1].trim().to_ascii_lowercase();
+            if name == "br" {
+                pos = end;
+                continue;
+            }
+            if let Some(idx) = stack.iter().rposition(|n| *n == name) {
+                while stack.len() > idx {
+                    let popped = stack.pop().expect("stack");
+                    out.push_str("</");
+                    out.push_str(&popped);
+                    out.push('>');
+                }
+            }
+            pos = end;
+            continue;
+        }
+        // Начальный тег: ищем '>' с учётом кавычек в атрибутах.
+        let mut i = lt + 1;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b'>' {
+                break;
+            }
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return Err("HTML: незакрытый начальный тег".into());
+        }
+        let inner = text[lt + 1..i].trim_end();
+        let inner = inner.strip_suffix('/').unwrap_or(inner).trim();
+        let (name, rest) = split_html_tag_name(inner);
+        let name = name.to_ascii_lowercase();
+        if name.is_empty() {
+            return Err("HTML: пустое имя тега".into());
+        }
+        let attrs = normalize_html_attrs(rest)?;
+        if name == "br" {
+            out.push_str("<br>");
+            pos = i + 1;
+            continue;
+        }
+        if is_html_void_tag(&name) {
+            out.push('<');
+            out.push_str(&name);
+            out.push_str(&attrs);
+            out.push_str("></");
+            out.push_str(&name);
+            out.push('>');
+            pos = i + 1;
+            continue;
+        }
+        out.push('<');
+        out.push_str(&name);
+        out.push_str(&attrs);
+        out.push('>');
+        pos = i + 1;
+        if matches!(name.as_str(), "script" | "style") {
+            let close = format!("</{name}");
+            let lower = text[pos..].to_ascii_lowercase();
+            let rel = lower
+                .find(&close)
+                .ok_or_else(|| format!("HTML: незакрытый тег {name}"))?;
+            let gt = text[pos + rel..]
+                .find('>')
+                .map(|o| pos + rel + o)
+                .ok_or_else(|| format!("HTML: незакрытый тег {name}"))?;
+            out.push_str(&text[pos..gt]);
+            out.push_str("</");
+            out.push_str(&name);
+            out.push('>');
+            pos = gt + 1;
+            continue;
+        }
+        stack.push(name);
+    }
+    while let Some(name) = stack.pop() {
+        out.push_str("</");
+        out.push_str(&name);
+        out.push('>');
+    }
+    let mut bytes = Vec::with_capacity(out.len() + 3);
+    bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+    bytes.extend_from_slice(out.as_bytes());
+    Ok(bytes)
+}
+
+fn split_html_tag_name(inner: &str) -> (&str, &str) {
+    let end = inner
+        .find(|c: char| c.is_whitespace())
+        .unwrap_or(inner.len());
+    (&inner[..end], &inner[end..])
+}
+
+fn is_html_void_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn normalize_html_attrs(rest: &str) -> Result<String, String> {
+    let mut out = String::new();
+    let bytes = rest.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        let start = pos;
+        while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() && bytes[pos] != b'=' {
+            pos += 1;
+        }
+        if pos == start {
+            return Err(format!("HTML: некорректный атрибут в '{rest}'"));
+        }
+        let name = rest[start..pos].to_ascii_lowercase();
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        out.push(' ');
+        out.push_str(&name);
+        if pos < bytes.len() && bytes[pos] == b'=' {
+            pos += 1;
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                return Err(format!("HTML: пустое значение атрибута '{name}'"));
+            }
+            let value = if bytes[pos] == b'"' || bytes[pos] == b'\'' {
+                let q = bytes[pos];
+                pos += 1;
+                let vstart = pos;
+                while pos < bytes.len() && bytes[pos] != q {
+                    pos += 1;
+                }
+                if pos >= bytes.len() {
+                    return Err(format!("HTML: незакрытая кавычка атрибута '{name}'"));
+                }
+                let v = &rest[vstart..pos];
+                pos += 1;
+                v.to_string()
+            } else {
+                let vstart = pos;
+                while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
+                    pos += 1;
+                }
+                rest[vstart..pos].to_string()
+            };
+            let escaped = value.replace('"', "&quot;");
+            out.push_str("=\"");
+            out.push_str(&escaped);
+            out.push('"');
+        }
+    }
+    Ok(out)
+}
+
 fn flat_uuid_group(class: &str, uuids: &[String]) -> Node {
     let mut group = vec![Node::atom(class), Node::atom(uuids.len().to_string())];
     for u in uuids {
@@ -1501,10 +2388,13 @@ fn build_root_header(
     tabular_sections: &[TabularSectionDef],
     templates: &[TemplateDef],
     is_report: bool,
+    profile: &PlatformProfile,
 ) -> Node {
     let name_block = meta_name_block(object_id, name, synonym, comment);
+    let platform_code = profile.layout.platform_version.parse::<u32>().unwrap_or(0);
+    let report_inner_version = if platform_code >= 80501 { "5" } else { "4" };
     let mut inner4 = vec![
-        Node::atom("4"),
+        Node::atom(if is_report { report_inner_version } else { "4" }),
         Node::atom(type_id.to_string()),
         Node::atom(value_id.to_string()),
         Node::List(vec![Node::atom("0"), name_block]),
@@ -1523,6 +2413,9 @@ fn build_root_header(
         inner4.push(Node::string(""));
         inner4.push(Node::atom(aux_form_uuid.to_string()));
         inner4.push(Node::atom(ZERO_UUID));
+        if platform_code >= 80501 {
+            inner4.push(Node::atom(ZERO_UUID));
+        }
     } else {
         inner4.push(Node::string(""));
         inner4.push(Node::atom(aux_form_uuid.to_string()));
@@ -1566,9 +2459,9 @@ fn build_root_header(
                     Node::atom("0"),
                     meta_name_block(&ts.uuid, &ts.name, &ts.synonym, &ts.comment),
                 ]),
-                Node::atom("0"),
+                Node::atom(ts.fill_checking.clone()),
                 Node::List(vec![Node::atom("0")]),
-                Node::List(vec![Node::atom("0")]),
+                form::lstr_meta(&ts.tooltip),
             ]);
             let subgroup = item_group(
                 ts_attr_class,
@@ -1626,6 +2519,8 @@ fn build_copyinfo(
     forms: &[FormDef],
     is_report: bool,
     dcs_template: Option<&TemplateDef>,
+    templates: &[TemplateDef],
+    meta: &MetaCtx,
 ) -> Node {
     let object_class = if is_report {
         CLASS_EXTREPORT
@@ -1685,6 +2580,23 @@ fn build_copyinfo(
             ]),
         ));
     }
+    for tpl in templates
+        .iter()
+        .filter(|t| t.kind == TemplateKind::HtmlDocument)
+    {
+        pairs.push((
+            tpl.uuid.clone(),
+            Node::List(vec![
+                Node::atom(tpl.uuid.clone()),
+                Node::atom(tpl.uuid.clone()),
+                Node::atom("1"),
+                Node::List(vec![
+                    Node::atom(CLASS_TEMPLATE),
+                    Node::string(tpl.name.clone()),
+                ]),
+            ]),
+        ));
+    }
     let mut seen_refs = std::collections::HashSet::new();
     for f in forms.iter().filter(|f| is_referenced(f)) {
         for mr in &f.metadata_refs {
@@ -1704,6 +2616,22 @@ fn build_copyinfo(
             }
         }
     }
+    for mr in &meta.metadata_refs {
+        if seen_refs.insert(mr.uuid.clone()) {
+            let mut pair = vec![
+                Node::atom(mr.uuid.clone()),
+                Node::atom(mr.uuid.clone()),
+                Node::atom(mr.kind.clone()),
+            ];
+            for (class_id, name) in &mr.blocks {
+                pair.push(Node::List(vec![
+                    Node::atom(class_id.clone()),
+                    Node::string(name.clone()),
+                ]));
+            }
+            pairs.push((mr.uuid.clone(), Node::List(pair)));
+        }
+    }
     pairs.sort_by_key(|a| a.0.to_lowercase());
     let mut names = vec![Node::atom(pairs.len().to_string())];
     for (_, p) in pairs {
@@ -1718,6 +2646,11 @@ fn build_copyinfo(
             if !type_pairs.iter().any(|(tid, _, _)| tid == &tr.0) {
                 type_pairs.push(tr.clone());
             }
+        }
+    }
+    for tr in &meta.type_refs {
+        if !type_pairs.iter().any(|(tid, _, _)| tid == &tr.0) {
+            type_pairs.push(tr.clone());
         }
     }
     type_pairs.sort_by_key(|a| a.0.to_lowercase());
@@ -2506,11 +3439,34 @@ mod tests {
                 let root_name = "11111111-1111-4111-8111-111111111111";
                 let o = ours.iter().find(|e| e.name == root_name).unwrap();
                 let g = golden.iter().find(|e| e.name == root_name).unwrap();
-                assert_eq!(
-                    parse_brace(&o.data),
-                    parse_brace(&g.data),
-                    "{stem} на {platform}: root-заголовок метаданных"
-                );
+                let ours_root = parse_brace(&o.data);
+                let golden_root = parse_brace(&g.data);
+                if ext == "erf" && platform.starts_with("8.5") {
+                    // У ERF 8.5 inner4 — версия 5 (14 элементов) вместо
+                    // версии 4 (13 элементов) у golden 8.3.20.
+                    let mut normalized = ours_root.clone();
+                    {
+                        let inner4 = normalized.as_list_mut().unwrap()[3].as_list_mut().unwrap()[1]
+                            .as_list_mut()
+                            .unwrap()[1]
+                            .as_list_mut()
+                            .unwrap();
+                        assert_eq!(inner4.len(), 14, "{stem} на {platform}: inner4");
+                        assert_eq!(inner4[0], Node::atom("5"));
+                        assert_eq!(inner4[13], Node::atom(ZERO_UUID));
+                        inner4[0] = Node::atom("4");
+                        inner4.pop();
+                    }
+                    assert_eq!(
+                        normalized, golden_root,
+                        "{stem} на {platform}: root-заголовок метаданных (inner4 v5 → v4)"
+                    );
+                } else {
+                    assert_eq!(
+                        ours_root, golden_root,
+                        "{stem} на {platform}: root-заголовок метаданных"
+                    );
+                }
             }
         }
     }

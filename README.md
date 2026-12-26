@@ -209,13 +209,35 @@ src/epf/<Имя>/
   `Name`, `Synonym`, `Comment`, `DefaultForm`, `AuxiliaryForm`; у ERF —
   `MainDataCompositionSchema` ссылкой `ExternalReport.<Имя>.Template.<Макет>`
   на шаблон вида `DataCompositionSchema`;
-- дочерние объекты метаданных: `Attribute` (реквизиты типов строка/число/
-  дата/булево, инлайн в заголовке объекта), `TabularSection` с вложенными
-  `Attribute` (требуются `GeneratedType` `TabularSection` и
+- дочерние объекты метаданных: `Attribute` (инлайн в заголовке объекта;
+  типы `xs:string` с `Length`/`AllowedLength` `Variable`/`Fixed` и
+  `Length=0`, `xs:decimal` с `Digits`/`FractionDigits`/`AllowedSign`
+  `Any`/`Nonnegative`, `xs:dateTime` с `DateTime`/`Date`/`Time`,
+  `xs:boolean`, ссылочные `cfg:CatalogRef.*`/`DocumentRef.*`/`EnumRef.*`
+  через `--config` по `GeneratedType category="Ref"`, составные типы в
+  порядке платформы; свойства `Synonym`/`Comment`/`Format`/`EditFormat`/
+  `ToolTip`, `PasswordMode`, `MarkNegatives`, `Mask`, `MultiLine`,
+  `ExtendedEdit`, `MinValue`/`MaxValue` (`xsi:nil`, `xs:decimal`,
+  `xs:dateTime`), `FillChecking` `DontCheck`/`ShowError`,
+  `ChoiceFoldersAndItems` `Items`/`FoldersAndItems`, `ChoiceForm` (своя
+  форма или форма конфигурации через `--config`), `QuickChoice`
+  `DontUse`/`Use`/`Auto`, `CreateOnInput` `Auto`/`Use`,
+  `ChoiceHistoryOnInput` `Auto`/`DontUse`, `ChoiceParameters` (пусто или
+  `xr:DesignTimeRef` вида `Catalog|Document|Enum.<Имя>.EmptyRef`);
+  `Indexing`/`FullTextSearch`/`DataHistory` принимаются и игнорируются,
+  как платформой; ссылочные типы и свойства реквизитов добавляют пары в
+  `copyinfo`), `TabularSection` (свойства `Synonym`/`Comment`/`ToolTip`
+  и `FillChecking` `DontCheck`/`ShowError`; несколько ТЧ и ТЧ без
+  атрибутов; вложенные `Attribute` — те же богатые, включая ссылочные из
+  `--config`; требуются `GeneratedType` `TabularSection` и
   `TabularSectionRow` в `InternalInfo`), `Template` видов `TextDocument`,
-  `BinaryData`, `SpreadsheetDocument` (сборка бинарного MXL `MOXCEL`) и
-  `DataCompositionSchema` (исходный XML с BOM; у ERF — в `copyinfo`, если
-  указан в `MainDataCompositionSchema`);
+  `BinaryData`, `HTMLDocument` (`Ext/Template.xml` со списком страниц
+  `Help/Page` и `Ext/Template/<lang>.html`; одна страница; разметка
+  канонизируется по поведению платформы), `SpreadsheetDocument` (сборка
+  бинарного MXL `MOXCEL`), `DataCompositionSchema` (исходный XML с BOM;
+  у ERF — в `copyinfo`, если указан в `MainDataCompositionSchema`),
+  `DataCompositionAppearanceTemplate` (XML с BOM и CRLF; в 8.5 добавляется
+  `xmlns:pal`) и `AddIn` (`{1,{#base64:...}}`);
 - управляемые формы 4/49, 4/50, 4/59: реквизиты (примитивные и ссылочные через
   `--config`, табличные значения, `DynamicList`), команды, параметры, события,
   свойства заголовка формы, модули в CRLF (UTF-8 BOM у модуля объекта);
@@ -234,6 +256,14 @@ src/epf/<Имя>/
 - свойства 8.5.1/8.5.4 (`ScaleVariant`, `WindowViewMode`, `FormItemRef`,
   цвета, шрифты, `StdPicture.*`, `Shortcut` и др.) по oracle-схеме;
   `RepresentableDocumentField` в 8.5.1 отсутствует и отвергается.
+- кросс-платформенные заголовки: у ERF `inner4` версии 4 (13 элементов)
+  в 8.3.x и версии 5 (14 элементов) в 8.5.1/8.5.4; дескрипторы форм —
+  версии 13 (8.3.x), 14 (8.5.1) и 15 (8.5.4), обычная форма `.0`
+  переносится без изменений.
+- бинарный MXL: версия 11 для 8.3.20–8.3.21 и 12 для 8.3.22+ и 8.5.x
+  (подтверждено пробами 8.3.20/8.3.21/8.3.22/8.3.23/8.3.27/8.5.1);
+  в 8.5.x шрифт `StyleItem` и цвета кодируются вариантом v12 платформы
+  8.5 (для 8.5.4 — по структуре 8.5.1).
 
 ### Ограничения
 
@@ -246,7 +276,12 @@ src/epf/<Имя>/
   `ExtendedPresentation`, `Explanation`, `UsePurposes`,
   `UseStandardCommands`), неизвестные/непроверенные свойства реквизитов и
   табличных частей (включая `TabularSection.Use`), неизвестные типы
-  реквизитов (поддержаны только `S`/`N`/`D`/`B` в вариантах из oracle-проб).
+  реквизитов. Отвергаются также `Attribute.FillFromFillingValue`,
+  `Attribute.FillValue`, `Attribute.Use` (платформа не включает их в
+  состав `Attribute`), булево `QuickChoice`, `ChoiceFoldersAndItems=Folders`
+  и непустой `ChoiceParameterLinks` (синтаксис не установлен — fail-closed);
+  непустые `ChoiceParameters` поддержаны только для `xr:DesignTimeRef`
+  `.<Имя>.EmptyRef`.
 - Обычная форма (`FormType Ordinary`) принимается только из
   `Forms/<Имя>/Ext/Form.bin` — валидного вложенного контейнера с записями
   ровно `form` и `module` в этом порядке; `Ext/Form.xml` и
@@ -268,12 +303,21 @@ src/epf/<Имя>/
   именованные области `NamedItemCells`); неизвестные элементы и форматы
   завершают сборку ошибкой fail-closed.
 - Для `Template` вида `DataCompositionSchema` инструмент записывает исходный
-  XML (UTF-8 BOM) в `<uuid>.0`; платформа 8.3.20.2257 в golden упаковывает
-  его во внутренний трёхчастный конверт (`SchemaFile`/`Settings`), поэтому
-  побайтная/структурная эквивалентность этого payload платформе не заявлена.
-- `Attribute` и `TabularSection` кодируются по эталонным сборкам 8.3.20.2257
-  для наблюдавшихся значений свойств (по умолчанию); богатые свойства
-  (форматы, выбор, связи, `FillChecking` и т.п.) отвергаются fail-closed.
+  XML (UTF-8 BOM) в `<uuid>.0`; платформа в golden упаковывает его во
+  внутренний трёхчастный конверт (`SchemaFile`/`Settings`), который
+  инструмент не генерирует. Исходный XML принимается платформами
+  8.3.20.2257, 8.3.27.2342 и 8.5.1.1664 без ошибок в `designer.log`, а
+  dump-back даёт тот же `Template.xml`, что и для golden-конверта; поэтому
+  побайтная эквивалентность `.0` с конвертом платформы не заявлена.
+- `Template` вида `HTMLDocument` принимается только по раскладке
+  `Ext/Template.xml` (`<Help><Page>ru</Page></Help>`) +
+  `Ext/Template/<lang>.html` с ровно одной страницей; один
+  `Ext/Template.html` без `Template.xml`, несколько страниц и
+  `GeographicalMap` отвергаются fail-closed. Разметка HTML канонизируется
+  (UTF-8 BOM, закрывающие теги кроме `<br>`, двойные кавычки атрибутов,
+  нижний регистр тегов/атрибутов, сырые `script`/`style`); нестандартные
+  конструкции HTML (незакрытые теги, сложные вложенные правила HTML5)
+  могут не совпасть с канонизацией платформы.
 - Отсутствие `GeneratedType category="Object"` принимается как платформой:
   `TypeId`/`ValueId` генерируются случайно (как UUID `versions`), поэтому
   байты `.epf/.erf` недетерминированы и в этом случае.

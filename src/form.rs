@@ -401,7 +401,7 @@ fn qname_uri(prefix: &str) -> Option<&'static str> {
     }
 }
 
-fn metadata_class_id(kind: &str) -> Option<&'static str> {
+pub(crate) fn metadata_class_id(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "Catalog" => "cf4abea6-37b2-11d4-940f-008048da11f9",
         "Document" => "061d872a-5787-460e-95ac-ed74ea3a3e84",
@@ -424,7 +424,7 @@ fn metadata_class_id(kind: &str) -> Option<&'static str> {
     })
 }
 
-fn metadata_form_class_id(kind: &str) -> Option<&'static str> {
+pub(crate) fn metadata_form_class_id(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "Catalog" => "fdf816d2-1ead-11d5-b975-0050bae0a95d",
         "Document" => "fb880e93-47d7-4127-9357-a20e69c17545",
@@ -440,6 +440,29 @@ fn metadata_form_class_id(kind: &str) -> Option<&'static str> {
         "Task" => "3f58cbfb-4172-4e54-be49-561a579bb38b",
         "DataProcessor" => "d5b0e5ed-256d-401c-9c36-f630cafd8a62",
         "Report" => "a3b368c0-29e2-11d6-a3c7-0050bae0a776",
+        _ => return None,
+    })
+}
+
+pub(crate) fn metadata_folder(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "Catalog" => "Catalogs",
+        "Document" => "Documents",
+        "InformationRegister" => "InformationRegisters",
+        "AccumulationRegister" => "AccumulationRegisters",
+        "AccountingRegister" => "AccountingRegisters",
+        "CalculationRegister" => "CalculationRegisters",
+        "ChartOfCharacteristicTypes" => "ChartsOfCharacteristicTypes",
+        "ChartOfAccounts" => "ChartsOfAccounts",
+        "ChartOfCalculationTypes" => "ChartsOfCalculationTypes",
+        "ExchangePlan" => "ExchangePlans",
+        "BusinessProcess" => "BusinessProcesses",
+        "Task" => "Tasks",
+        "Enum" => "Enums",
+        "DataProcessor" => "DataProcessors",
+        "Report" => "Reports",
+        "CommonTemplate" => "CommonTemplates",
+        "SettingsStorage" => "SettingsStorages",
         _ => return None,
     })
 }
@@ -840,8 +863,15 @@ fn mark_extension_items(node: &mut Node, borrowed: &HashSet<String>, owner: Opti
         let explicit = item_explicit_id(list);
         let current = explicit.as_deref().or(owner);
         if is_item_node(list) && list.len() > 2 {
-            let mark = current.is_some_and(|id| borrowed.contains(id));
-            list[2] = Node::atom(if mark { "3" } else { "0" });
+            // Неявно созданные платформой элементы (id={0}) с меткой 1
+            // (например, ПанельДействийВыделенныхСтрок в 4/59) сохраняют
+            // метку 1 независимо от «заимствования» родителя.
+            let auto_marked =
+                explicit.is_none() && matches!(list.get(2), Some(Node::Atom(s)) if s == "1");
+            if !auto_marked {
+                let mark = current.is_some_and(|id| borrowed.contains(id));
+                list[2] = Node::atom(if mark { "3" } else { "0" });
+            }
         }
         let current_owned = current.map(str::to_string);
         for child in list.iter_mut() {
