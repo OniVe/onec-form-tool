@@ -380,7 +380,7 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
 `tests/fixtures/Oracle851Features.epf` (7353 байт, sha256
 `d84409f9dd11bcba83f3226f73f3cee9a31a10dd35903f673d56be9e6acb2d98`).
 
-## Метаданные EPF/ERF (фаза A)
+## Метаданные EPF/ERF (фазы A–B)
 
 - Корень: `Name`, `Synonym`, `Comment`, `DefaultForm`, `AuxiliaryForm`
   (`inner4`: EPF idx 6, ERF idx 11; ссылка `...Form.<Имя>` резолвится в UUID
@@ -420,6 +420,34 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
   делает то же через `gen_uuid`, поэтому байты недетерминированы); лишние
   `GeneratedType` других категорий игнорируются (платформа пишет
   предупреждение).
+- Свойства дескриптора формы (`Forms/<Имя>.xml`, управляемые и обычные
+  формы): `FormType` обязателен (`Managed`/`Ordinary`); `IncludeHelpInContents`
+  (строго `true`/`false`) кодируется в `class_body[2]` (`1`/`0`),
+  `UsePurposes` — в `class_body[4]` как
+  `{n,{"#",1708fdaa-cbce-4289-b373-07a5a74bee91,<код>},...}`
+  (`PlatformApplication`=1, `MobilePlatformApplication`=2, пустой список `{0}`,
+  порядок и повторы сохраняются), `ExtendedPresentation` — в `inner[2]` как
+  `lstr_meta` (`{0}` или `{count,"lang","text",...}`). `class_body[3]` —
+  признак типа формы (`1` — Managed, `0` — Ordinary); версия заголовка
+  выбирается как для управляемых форм (`13` для 8.3, `14`/`15` для 4/59
+  8.5.1–8.5.3/8.5.4+; для обычной формы 8.5.1.1664 подтверждена v14).
+  Неизвестные значения/структуры и свойства дескриптора — ошибка fail-closed.
+- Обычные формы (`FormType Ordinary`): исходник `Forms/<Имя>/Ext/Form.bin`
+  проверяется как вложенный контейнер ровно с записями `form`, `module`
+  (`form` — непустой UTF-8 скобочный документ, `module` — UTF-8; допускается
+  пустой модуль с BOM); его байты пишутся в запись `<uuid>.0` без изменений
+  (платформа 8.3.20.2257 копирует `Form.bin` побайтно), заголовок `<uuid>`
+  собирается из дескриптора; отдельные `Ext/Form.xml` и
+  `Ext/Form/Module.bsl` для обычной формы отвергаются, отсутствие/повреждение
+  `Form.bin` — ошибка. `DefaultForm`/`AuxiliaryForm` резолвятся на обычные
+  формы так же, как на управляемые; EPF и ERF используют общий код (у ERF
+  свои классы групп форм/`copyinfo`, report-bag управляемых форм).
+- `copyinfo` (сверено с платформами 8.3.20.2257 и 8.5.1.1664): пары форм
+  включаются только для форм, на которые ссылаются `DefaultForm`/
+  `AuxiliaryForm` (остальные формы в `copyinfo` не попадают); пара объекта и
+  начальная запись `generated_types` добавляются только при наличии
+  управляемой формы в `ChildObjects` (у EPF/ERF только с обычными формами
+  `copyinfo` содержит лишь пары форм, а `generated_types` = `{0}`).
 - В `src/form.rs` report-bag добавляется только формам отчёта с отчётными
   свойствами (`ReportFormType` и т.п.): вспомогательная форма ERF без них
   кодируется как обычная управляемая форма (сверено с golden 8.3.20.2257).
@@ -427,17 +455,24 @@ cargo run --release --bin oracle-schema -- learn-props <dir> tools/platform_logf
   `OracleMeta*.epf/.erf` собраны платформой 8.3.20.2257-r10 (исходные кейсы
   `epf_attr`, `epf_attrs_types`, `epf_ts_gen`, `epf_ts_gen_dp`,
   `epf_tpl_text/bin/mxl`, `epf_aux_form`, `erf_attr`, `erf_ts_gen`,
-  `erf_aux_form`, `erf_dcs_tpl`). Тест
+  `erf_aux_form`, `erf_dcs_tpl`, а для фазы B — `OracleMetaOrdinaryForm`,
+  `OracleMetaOrdinaryDefaultForm`, `OracleMetaOrdinaryReport`). Тест
   `builds_meta_fixtures_equivalent_to_golden_8320` сверяет структуру
   root/header/entries/versions (volatile UUID `versions` игнорируются),
-  MXL/текст/BinaryData — побайтно; для DCS сверяется наличие XML в `.0` и
-  метаданные. Тест `meta_fixtures_build_on_profiles_851_and_854` проверяет
+  MXL/текст/BinaryData — побайтно, вложенные контейнеры (включая обычную
+  форму `[form,module]`) — по именам и байтам записей; для DCS сверяется
+  наличие XML в `.0` и метаданные. Тест
+  `meta_fixtures_build_on_profiles_851_and_854` проверяет
   сборку и совпадение root-заголовка метаданных на 8.5.1/8.5.4 (формы 4/59
   отличаются раскладкой, поэтому их form0 не сравнивается с 4/49 golden).
   Негативные тесты покрывают Command/StandardCommand, отвергнутые свойства
   корня, неизвестные типы/свойства реквизитов, `TabularSection` без
   `InternalInfo` и с `Use`, дубль/отсутствие Object `GeneratedType` и
-  `Ext/MainDataCompositionSchema.xml`.
+  `Ext/MainDataCompositionSchema.xml`, а также обычные формы без/с битым
+  `Form.bin`, неверный порядок записей `Form.bin`, конфликтующие
+  `Ext/Form.xml`/`Module.bsl`, отсутствующий/неизвестный `FormType` и
+  неизвестные значения/структуры `IncludeHelpInContents`, `UsePurposes`,
+  `ExtendedPresentation`.
 
 ## Тестирование и golden-фикстуры
 

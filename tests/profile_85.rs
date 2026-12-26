@@ -70,6 +70,13 @@ fn build_min(
         name: "Форма".into(),
         synonym: Vec::new(),
         comment: String::new(),
+        form_type: form::FormType::Managed,
+        include_help_in_contents: false,
+        use_purposes: vec![
+            form::UsePurpose::PlatformApplication,
+            form::UsePurpose::MobilePlatformApplication,
+        ],
+        extended_presentation: Vec::new(),
     };
     form::build_form(
         profile,

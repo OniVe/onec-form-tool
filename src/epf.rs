@@ -3,7 +3,7 @@
 use crate::brace::{self, Node};
 use crate::bundle::{CompiledBundle, PlatformProfile};
 use crate::container::{self, Entry};
-use crate::form::{self, FormBuilt, FormDescriptor};
+use crate::form::{self, FormBuilt, FormDescriptor, FormType, UsePurpose};
 use crate::xml::{self, XNode};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,48 @@ const CLASS_REPORT_TS: &str = "b077d780-29e2-11d6-a3c7-0050bae0a776";
 const CLASS_REPORT_TS_ATTR: &str = "c339c860-29e2-11d6-a3c7-0050bae0a776";
 const CLASS_VALUE_TABLE: &str = "acf6192e-81ca-46ef-93a6-5a6968b78663";
 const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
+
+enum FormPayload {
+    Managed(Node),
+    Ordinary(Vec<u8>),
+}
+
+struct FormDef {
+    uuid: String,
+    name: String,
+    header: Node,
+    payload: FormPayload,
+    columns: Vec<String>,
+    value_list_columns: Vec<String>,
+    linked_columns: Vec<(String, String)>,
+    metadata_refs: Vec<form::MetadataRef>,
+    type_refs: Vec<(String, String, String)>,
+}
+
+impl FormDef {
+    fn from_built(uuid: String, name: String, built: FormBuilt) -> Self {
+        let FormBuilt {
+            header,
+            form0,
+            columns,
+            value_list_columns,
+            linked_columns,
+            metadata_refs,
+            type_refs,
+        } = built;
+        Self {
+            uuid,
+            name,
+            header,
+            payload: FormPayload::Managed(form0),
+            columns,
+            value_list_columns,
+            linked_columns,
+            metadata_refs,
+            type_refs,
+        }
+    }
+}
 
 /// Источник профиля платформы: загруженный `.v8fb` бандл или уже выбранный
 /// `PlatformProfile`.
@@ -313,11 +355,14 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
     }
 
     // Формы.
-    let mut forms = Vec::new();
+    let mut forms: Vec<FormDef> = Vec::new();
     for fname in &form_names {
         let desc_path = base_dir.join("Forms").join(format!("{fname}.xml"));
         let desc_text = read_xml_text(&desc_path)?;
         let desc_doc = xml::parse(&desc_text)?;
+        if desc_doc.local != "MetaDataObject" {
+            return Err(format!("{}: ожидался MetaDataObject", desc_path.display()));
+        }
         crate::bundle::validate_source_xml_version(
             desc_doc.attr("version"),
             profile,
@@ -326,53 +371,158 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
         let fnode = desc_doc
             .child("Form")
             .ok_or_else(|| format!("{}: нет Form", desc_path.display()))?;
+        for c in &fnode.children {
+            if c.local != "Properties" {
+                return Err(format!(
+                    "{}: Form: элемент <{}> не поддержан",
+                    desc_path.display(),
+                    c.local
+                ));
+            }
+        }
         let fuuid = fnode.attr("uuid").ok_or("Form: нет uuid")?.to_string();
         let fprops = fnode.child("Properties").ok_or("Form: нет Properties")?;
-        let fname_xml = fprops
-            .child("Name")
-            .ok_or("Form: нет Name")?
-            .deep_text_trim()
-            .to_string();
+        let mut fname_xml = String::new();
+        let mut synonym = Vec::new();
+        let mut comment = String::new();
+        let mut form_type: Option<FormType> = None;
+        let mut include_help = false;
+        let mut use_purposes = Vec::new();
+        let mut extended_presentation = Vec::new();
+        let mut seen_fprops = std::collections::HashSet::new();
+        for c in &fprops.children {
+            if !seen_fprops.insert(c.local.clone()) {
+                return Err(format!(
+                    "{}: Form.Properties.{} указано дважды",
+                    desc_path.display(),
+                    c.local
+                ));
+            }
+            match c.local.as_str() {
+                "Name" => fname_xml = c.deep_text_trim(),
+                "Synonym" => synonym = form::parse_lstr(Some(c)),
+                "Comment" => comment = c.deep_text_trim(),
+                "FormType" => {
+                    let v = c.deep_text_trim();
+                    form_type = Some(match v.as_str() {
+                        "Managed" => FormType::Managed,
+                        "Ordinary" => FormType::Ordinary,
+                        other => {
+                            return Err(format!(
+                                "{}: форма {fname}: FormType '{other}' не поддержан (поддержаны Managed и Ordinary)",
+                                desc_path.display()
+                            ));
+                        }
+                    });
+                }
+                "IncludeHelpInContents" => {
+                    include_help = parse_bool_strict(
+                        c,
+                        &format!("{}: IncludeHelpInContents", desc_path.display()),
+                    )?;
+                }
+                "UsePurposes" => {
+                    use_purposes =
+                        parse_use_purposes(c, &format!("{}: UsePurposes", desc_path.display()))?;
+                }
+                "ExtendedPresentation" => {
+                    extended_presentation = form::parse_lstr_strict(
+                        c,
+                        &format!("{}: ExtendedPresentation", desc_path.display()),
+                    )?;
+                }
+                other => {
+                    return Err(format!(
+                        "{}: Form.Properties.{other} не поддержано (fail-closed)",
+                        desc_path.display()
+                    ));
+                }
+            }
+        }
+        if fname_xml.is_empty() {
+            return Err(format!("{}: Form: нет Name", desc_path.display()));
+        }
         if fname_xml != *fname {
             return Err(format!(
                 "{}: Name '{fname_xml}' не совпадает с именем файла/ChildObjects '{fname}'",
                 desc_path.display()
             ));
         }
-        if let Some(ft) = fprops.child("FormType")
-            && ft.deep_text_trim() != "Managed"
-        {
-            return Err(format!(
-                "форма {fname}: поддержаны только управляемые формы"
-            ));
-        }
+        let form_type = form_type.ok_or_else(|| {
+            format!(
+                "{}: форма {fname}: нет FormType (поддержаны Managed и Ordinary)",
+                desc_path.display()
+            )
+        })?;
         let desc = FormDescriptor {
             uuid: fuuid.clone(),
             name: fname.clone(),
-            synonym: form::parse_lstr(fprops.child("Synonym")),
-            comment: fprops
-                .child("Comment")
-                .map(|n| n.deep_text_trim())
-                .unwrap_or_default(),
+            synonym,
+            comment,
+            form_type,
+            include_help_in_contents: include_help,
+            use_purposes,
+            extended_presentation,
         };
-        let layout_path = base_dir
-            .join("Forms")
-            .join(fname)
-            .join("Ext")
-            .join("Form.xml");
-        let layout = read_xml_text(&layout_path)?;
-        let module_path = base_dir
-            .join("Forms")
-            .join(fname)
-            .join("Ext")
-            .join("Form")
-            .join("Module.bsl");
-        let module = read_text_lossy(&module_path)?;
-        let built = form::build_form(
-            profile, &desc, &obj_name, &type_id, &layout, &module, config_dir, is_report,
-            &file_uuid,
-        )?;
-        forms.push((fuuid, fname.clone(), built));
+        match form_type {
+            FormType::Managed => {
+                let layout_path = base_dir
+                    .join("Forms")
+                    .join(fname)
+                    .join("Ext")
+                    .join("Form.xml");
+                let layout = read_xml_text(&layout_path)?;
+                let module_path = base_dir
+                    .join("Forms")
+                    .join(fname)
+                    .join("Ext")
+                    .join("Form")
+                    .join("Module.bsl");
+                let module = read_text_lossy(&module_path)?;
+                let built = form::build_form(
+                    profile, &desc, &obj_name, &type_id, &layout, &module, config_dir, is_report,
+                    &file_uuid,
+                )?;
+                forms.push(FormDef::from_built(fuuid.clone(), fname.clone(), built));
+            }
+            FormType::Ordinary => {
+                let ext_dir = base_dir.join("Forms").join(fname).join("Ext");
+                let layout_xml = ext_dir.join("Form.xml");
+                if layout_xml.exists() {
+                    return Err(format!(
+                        "{}: обычная форма: Ext/Form.xml не поддержан (раскладка обычной формы хранится в Ext/Form.bin)",
+                        layout_xml.display()
+                    ));
+                }
+                let module_bsl = ext_dir.join("Form").join("Module.bsl");
+                if module_bsl.exists() {
+                    return Err(format!(
+                        "{}: обычная форма: Ext/Form/Module.bsl не поддержан (модуль обычной формы хранится внутри Ext/Form.bin)",
+                        module_bsl.display()
+                    ));
+                }
+                let bin_path = ext_dir.join("Form.bin");
+                let bin_bytes = std::fs::read(&bin_path).map_err(|e| {
+                    format!(
+                        "{}: обычная форма: не удалось прочитать Form.bin: {e}",
+                        bin_path.display()
+                    )
+                })?;
+                validate_ordinary_form_bin(&bin_path, &bin_bytes)?;
+                let header = form::build_form_descriptor_header(profile, &desc)?;
+                forms.push(FormDef {
+                    uuid: fuuid.clone(),
+                    name: fname.clone(),
+                    header,
+                    payload: FormPayload::Ordinary(bin_bytes),
+                    columns: Vec::new(),
+                    value_list_columns: Vec::new(),
+                    linked_columns: Vec::new(),
+                    metadata_refs: Vec::new(),
+                    type_refs: Vec::new(),
+                });
+            }
+        }
     }
 
     let default_form_uuid = resolve_form_ref(&default_form_ref, &forms)
@@ -451,6 +601,8 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
                 &object_id,
                 &obj_name,
                 &type_id,
+                &default_form_uuid,
+                &aux_form_uuid,
                 &forms,
                 is_report,
                 dcs_template,
@@ -479,9 +631,17 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
     ];
 
     // Формы.
-    for (fuuid, _, built) in &forms {
-        entries.push(brace_entry(fuuid, built.header.clone()));
-        entries.push(brace_entry(&format!("{fuuid}.0"), built.form0.clone()));
+    for f in &forms {
+        entries.push(brace_entry(&f.uuid, f.header.clone()));
+        match &f.payload {
+            FormPayload::Managed(form0) => {
+                entries.push(brace_entry(&format!("{}.0", f.uuid), form0.clone()));
+            }
+            FormPayload::Ordinary(bytes) => entries.push(Entry {
+                name: format!("{}.0", f.uuid),
+                data: bytes.clone(),
+            }),
+        }
     }
 
     // Макеты: <uuid> (заголовок) + <uuid>.0 (содержимое).
@@ -536,7 +696,119 @@ pub fn build_epf_bytes_with_config<P: ProfileSource + ?Sized>(
     container::write_epf(&mut entries)
 }
 
-fn resolve_form_ref(reference: &str, forms: &[(String, String, FormBuilt)]) -> Option<String> {
+fn parse_bool_strict(node: &XNode, what: &str) -> Result<bool, String> {
+    if !node.children.is_empty() {
+        return Err(format!("{what}: вложенные элементы не поддержаны"));
+    }
+    if !node.attrs.is_empty() {
+        return Err(format!("{what}: атрибуты не поддержаны"));
+    }
+    match node.deep_text_trim().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(format!(
+            "{what}: значение '{other}' не булево (ожидалось true/false)"
+        )),
+    }
+}
+
+fn parse_use_purposes(node: &XNode, what: &str) -> Result<Vec<UsePurpose>, String> {
+    if !node.attrs.is_empty() {
+        return Err(format!("{what}: атрибуты не поддержаны"));
+    }
+    if !node.text.trim().is_empty() {
+        return Err(format!("{what}: неожиданный текст вне v8:Value"));
+    }
+    let mut out = Vec::new();
+    for c in &node.children {
+        if c.local != "Value" {
+            return Err(format!(
+                "{what}: элемент <{}> не поддержан (ожидался v8:Value)",
+                c.local
+            ));
+        }
+        if !c.children.is_empty() {
+            return Err(format!(
+                "{what}: v8:Value: вложенные элементы не поддержаны"
+            ));
+        }
+        let mut has_type = false;
+        for a in &c.attrs {
+            if a.ns == xml::NS_XSI && a.local == "type" {
+                has_type = true;
+                if a.value != "app:ApplicationUsePurpose" {
+                    return Err(format!(
+                        "{what}: xsi:type '{}' не поддержан (ожидался app:ApplicationUsePurpose)",
+                        a.value
+                    ));
+                }
+            } else {
+                return Err(format!(
+                    "{what}: атрибут '{}' у v8:Value не поддержан",
+                    a.local
+                ));
+            }
+        }
+        if !has_type {
+            return Err(format!(
+                "{what}: у v8:Value нет xsi:type=\"app:ApplicationUsePurpose\""
+            ));
+        }
+        let value = c.deep_text_trim();
+        let purpose = match value.as_str() {
+            "PlatformApplication" => UsePurpose::PlatformApplication,
+            "MobilePlatformApplication" => UsePurpose::MobilePlatformApplication,
+            other => {
+                return Err(format!(
+                    "{what}: значение ApplicationUsePurpose '{other}' не поддержано (PlatformApplication/MobilePlatformApplication)"
+                ));
+            }
+        };
+        out.push(purpose);
+    }
+    Ok(out)
+}
+
+fn validate_ordinary_form_bin(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err(format!(
+            "{}: обычная форма: пустой Form.bin",
+            path.display()
+        ));
+    }
+    let entries = container::read_raw_container(bytes)
+        .map_err(|e| format!("{}: обычная форма: битый Form.bin: {e}", path.display()))?;
+    if entries.len() != 2 || entries[0].name != "form" || entries[1].name != "module" {
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        return Err(format!(
+            "{}: обычная форма: Form.bin должен быть вложенным контейнером [form,module], получено [{}]",
+            path.display(),
+            names.join(",")
+        ));
+    }
+    let form_text = std::str::from_utf8(&entries[0].data).map_err(|e| {
+        format!(
+            "{}: обычная форма: Form.bin/form не UTF-8: {e}",
+            path.display()
+        )
+    })?;
+    let body = form_text.strip_prefix('\u{feff}').unwrap_or(form_text);
+    if !body.trim_start().starts_with('{') {
+        return Err(format!(
+            "{}: обычная форма: Form.bin/form не является скобочным документом",
+            path.display()
+        ));
+    }
+    std::str::from_utf8(&entries[1].data).map_err(|e| {
+        format!(
+            "{}: обычная форма: Form.bin/module не UTF-8: {e}",
+            path.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn resolve_form_ref(reference: &str, forms: &[FormDef]) -> Option<String> {
     let reference = reference.trim();
     if reference.is_empty() {
         return Some(ZERO_UUID.to_string());
@@ -544,8 +816,8 @@ fn resolve_form_ref(reference: &str, forms: &[(String, String, FormBuilt)]) -> O
     let form_name = reference.rsplit('.').next().unwrap_or(reference);
     forms
         .iter()
-        .find(|(_, name, _)| name == form_name || name.eq_ignore_ascii_case(form_name))
-        .map(|(uuid, _, _)| uuid.clone())
+        .find(|f| f.name == form_name || f.name.eq_ignore_ascii_case(form_name))
+        .map(|f| f.uuid.clone())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1224,7 +1496,7 @@ fn build_root_header(
     default_form_uuid: &str,
     aux_form_uuid: &str,
     dcs_template: Option<&TemplateDef>,
-    forms: &[(String, String, FormBuilt)],
+    forms: &[FormDef],
     attributes: &[AttributeDef],
     tabular_sections: &[TabularSectionDef],
     templates: &[TemplateDef],
@@ -1263,7 +1535,7 @@ fn build_root_header(
     };
     let form_group = flat_uuid_group(
         form_class,
-        &forms.iter().map(|(u, _, _)| u.clone()).collect::<Vec<_>>(),
+        &forms.iter().map(|f| f.uuid.clone()).collect::<Vec<_>>(),
     );
     let template_group = flat_uuid_group(
         CLASS_TEMPLATE,
@@ -1344,11 +1616,14 @@ fn build_root_header(
     ])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_copyinfo(
     object_id: &str,
     name: &str,
     type_id: &str,
-    forms: &[(String, String, FormBuilt)],
+    default_form_uuid: &str,
+    aux_form_uuid: &str,
+    forms: &[FormDef],
     is_report: bool,
     dcs_template: Option<&TemplateDef>,
 ) -> Node {
@@ -1362,20 +1637,30 @@ fn build_copyinfo(
     } else {
         CLASS_FORM
     };
+    let is_referenced = |f: &FormDef| {
+        f.uuid == default_form_uuid || (aux_form_uuid != ZERO_UUID && f.uuid == aux_form_uuid)
+    };
+    let has_managed = forms
+        .iter()
+        .any(|f| matches!(f.payload, FormPayload::Managed(_)));
     let mut pairs: Vec<(String, Node)> = Vec::new();
-    pairs.push((
-        object_id.to_string(),
-        Node::List(vec![
-            Node::atom(object_id.to_string()),
-            Node::atom(object_id.to_string()),
-            Node::atom("1"),
+    if has_managed {
+        pairs.push((
+            object_id.to_string(),
             Node::List(vec![
-                Node::atom(object_class),
-                Node::string(name.to_string()),
+                Node::atom(object_id.to_string()),
+                Node::atom(object_id.to_string()),
+                Node::atom("1"),
+                Node::List(vec![
+                    Node::atom(object_class),
+                    Node::string(name.to_string()),
+                ]),
             ]),
-        ]),
-    ));
-    for (uuid, fname, _) in forms {
+        ));
+    }
+    for f in forms.iter().filter(|f| is_referenced(f)) {
+        let uuid = &f.uuid;
+        let fname = &f.name;
         pairs.push((
             uuid.clone(),
             Node::List(vec![
@@ -1401,8 +1686,8 @@ fn build_copyinfo(
         ));
     }
     let mut seen_refs = std::collections::HashSet::new();
-    for (_, _, built) in forms {
-        for mr in &built.metadata_refs {
+    for f in forms.iter().filter(|f| is_referenced(f)) {
+        for mr in &f.metadata_refs {
             if seen_refs.insert(mr.uuid.clone()) {
                 let mut pair = vec![
                     Node::atom(mr.uuid.clone()),
@@ -1424,10 +1709,12 @@ fn build_copyinfo(
     for (_, p) in pairs {
         names.push(p);
     }
-    let mut type_pairs: Vec<(String, String, String)> =
-        vec![(type_id.to_string(), object_id.to_string(), "0".to_string())];
-    for (_, _, built) in forms {
-        for tr in &built.type_refs {
+    let mut type_pairs: Vec<(String, String, String)> = Vec::new();
+    if has_managed {
+        type_pairs.push((type_id.to_string(), object_id.to_string(), "0".to_string()));
+    }
+    for f in forms.iter().filter(|f| is_referenced(f)) {
+        for tr in &f.type_refs {
             if !type_pairs.iter().any(|(tid, _, _)| tid == &tr.0) {
                 type_pairs.push(tr.clone());
             }
@@ -1444,22 +1731,22 @@ fn build_copyinfo(
     }
     let gen_type = Node::List(gen_type);
     let mut cols = Vec::new();
-    for (_, _, built) in forms {
-        for cid in &built.columns {
+    for f in forms.iter().filter(|f| is_referenced(f)) {
+        for cid in &f.columns {
             cols.push(Node::List(vec![
                 Node::List(vec![Node::atom(cid.clone())]),
                 Node::atom(CLASS_VALUE_TABLE),
                 Node::List(vec![Node::atom(cid.clone())]),
             ]));
         }
-        for cid in &built.value_list_columns {
+        for cid in &f.value_list_columns {
             cols.push(Node::List(vec![
                 Node::List(vec![Node::atom(cid.clone())]),
                 Node::atom("4772b3b4-f4a3-49c0-a1a5-8cb5961511a3"),
                 Node::List(vec![Node::atom(cid.clone())]),
             ]));
         }
-        for (cid, clsid) in &built.linked_columns {
+        for (cid, clsid) in &f.linked_columns {
             cols.push(Node::List(vec![
                 Node::List(vec![Node::atom(cid.clone())]),
                 Node::atom(clsid.clone()),
@@ -1705,6 +1992,13 @@ mod tests {
             name: "Форма".into(),
             synonym: Vec::new(),
             comment: String::new(),
+            form_type: FormType::Managed,
+            include_help_in_contents: false,
+            use_purposes: vec![
+                UsePurpose::PlatformApplication,
+                UsePurpose::MobilePlatformApplication,
+            ],
+            extended_presentation: Vec::new(),
         };
         let bundle = fixture_bundle();
         let profile = bundle.resolve_default().unwrap();
@@ -1757,6 +2051,13 @@ mod tests {
             name: "Форма".into(),
             synonym: Vec::new(),
             comment: String::new(),
+            form_type: FormType::Managed,
+            include_help_in_contents: false,
+            use_purposes: vec![
+                UsePurpose::PlatformApplication,
+                UsePurpose::MobilePlatformApplication,
+            ],
+            extended_presentation: Vec::new(),
         };
         let bundle = fixture_bundle();
         let profile = bundle.resolve_default().unwrap();
@@ -1874,6 +2175,142 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         res
+    }
+
+    fn build_with_tree_edit(stem: &str, edit_dir: impl FnOnce(&Path)) -> Result<Vec<u8>, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "onec-epf-meta-tree-test-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_dir = fixture(stem);
+        let dst_dir = dir.join(stem);
+        copy_dir_all(&src_dir, &dst_dir);
+        edit_dir(&dst_dir);
+        let xml_path = dir.join(format!("{stem}.xml"));
+        std::fs::copy(fixture(&format!("{stem}.xml")), &xml_path).unwrap();
+        let bundle = fixture_bundle();
+        let res = build_epf_bytes(&xml_path, bundle.as_ref());
+        let _ = std::fs::remove_dir_all(&dir);
+        res
+    }
+
+    fn replace_in_file(path: &Path, old: &str, new: &str) {
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains(old),
+            "{}: нет фрагмента {old}",
+            path.display()
+        );
+        std::fs::write(path, text.replacen(old, new, 1)).unwrap();
+    }
+
+    #[test]
+    fn rejects_unsupported_ordinary_forms_and_descriptor_props() {
+        const ORD: &str = "Forms/СообщениеОбОбычномИнтерфейсе";
+        const STEM: &str = "OracleMetaOrdinaryDefaultForm";
+
+        let err = build_with_tree_edit(STEM, |dir| {
+            std::fs::remove_file(dir.join(ORD).join("Ext/Form.bin")).unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            err.contains("обычная форма") && err.contains("Form.bin"),
+            "{err}"
+        );
+
+        for bad in [
+            b"not a container".to_vec(),
+            vec![0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0],
+        ] {
+            let err = build_with_tree_edit(STEM, |dir| {
+                std::fs::write(dir.join(ORD).join("Ext/Form.bin"), &bad).unwrap();
+            })
+            .unwrap_err();
+            assert!(
+                err.contains("обычная форма") && err.contains("битый Form.bin"),
+                "{err}"
+            );
+        }
+
+        let err = build_with_tree_edit(STEM, |dir| {
+            let bin = std::fs::read(dir.join(ORD).join("Ext/Form.bin")).unwrap();
+            let entries = container::read_raw_container(&bin).unwrap();
+            let swapped =
+                container::write_module_container(&[entries[1].clone(), entries[0].clone()]);
+            std::fs::write(dir.join(ORD).join("Ext/Form.bin"), swapped).unwrap();
+        })
+        .unwrap_err();
+        assert!(err.contains("[form,module]"), "{err}");
+
+        for (rel, what) in [
+            (format!("{ORD}/Ext/Form/Module.bsl"), "Module.bsl"),
+            (format!("{ORD}/Ext/Form.xml"), "Form.xml"),
+        ] {
+            let err = build_with_tree_edit(STEM, |dir| {
+                let p = dir.join(&rel);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, "").unwrap();
+            })
+            .unwrap_err();
+            assert!(
+                err.contains("обычная форма") && err.contains(what),
+                "{what}: {err}"
+            );
+        }
+
+        let desc = format!("{ORD}.xml");
+        let cases: Vec<(String, String, Vec<&str>)> = vec![
+            (
+                "<FormType>Ordinary</FormType>".into(),
+                "<FormType>Unknown</FormType>".into(),
+                vec!["FormType", "Unknown"],
+            ),
+            (
+                "<FormType>Ordinary</FormType>".into(),
+                "".into(),
+                vec!["нет FormType"],
+            ),
+            (
+                ">PlatformApplication<".into(),
+                ">UnknownPurpose<".into(),
+                vec!["UsePurposes", "UnknownPurpose"],
+            ),
+            (
+                r#"<v8:Value xsi:type="app:ApplicationUsePurpose">PlatformApplication</v8:Value>"#
+                    .into(),
+                "<v8:Value>PlatformApplication</v8:Value>".into(),
+                vec!["xsi:type"],
+            ),
+            (
+                "<IncludeHelpInContents>false</IncludeHelpInContents>".into(),
+                "<IncludeHelpInContents>maybe</IncludeHelpInContents>".into(),
+                vec!["IncludeHelpInContents", "булево"],
+            ),
+            (
+                "<ExtendedPresentation></ExtendedPresentation>".into(),
+                "<ExtendedPresentation>текст</ExtendedPresentation>".into(),
+                vec!["ExtendedPresentation", "локализованная строка"],
+            ),
+            (
+                "</Properties>".into(),
+                "<Unknown/></Properties>".into(),
+                vec!["Unknown", "не поддержано"],
+            ),
+        ];
+        for (old, new, expected) in cases {
+            let err = build_with_tree_edit(STEM, |dir| {
+                replace_in_file(&dir.join(&desc), &old, &new);
+            })
+            .unwrap_err();
+            for needle in expected {
+                assert!(err.contains(needle), "{old} -> {new}: {err}");
+            }
+        }
     }
 
     #[test]
@@ -2054,6 +2491,9 @@ mod tests {
                 ("OracleMetaReportTabularSection", "erf"),
                 ("OracleMetaReportAuxForm", "erf"),
                 ("OracleMetaReportDcs", "erf"),
+                ("OracleMetaOrdinaryForm", "epf"),
+                ("OracleMetaOrdinaryDefaultForm", "epf"),
+                ("OracleMetaOrdinaryReport", "erf"),
             ] {
                 let built = build_epf_bytes(&fixture(&format!("{stem}.xml")), profile).unwrap();
                 let ours = container::read_container(&built).unwrap();
@@ -2091,6 +2531,9 @@ mod tests {
             ("OracleMetaReportTabularSection", "erf"),
             ("OracleMetaReportAuxForm", "erf"),
             ("OracleMetaReportDcs", "erf"),
+            ("OracleMetaOrdinaryForm", "epf"),
+            ("OracleMetaOrdinaryDefaultForm", "epf"),
+            ("OracleMetaOrdinaryReport", "erf"),
         ] {
             let built = build_epf_bytes(&fixture(&format!("{stem}.xml")), bundle.as_ref()).unwrap();
             let ours = container::read_container(&built).unwrap();

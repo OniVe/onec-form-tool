@@ -122,9 +122,10 @@ onec-form-tool build Имя --bundle tests/fixtures/platform-8.3.20.v8fb
 src/epf/<Имя>.xml                     корневой XML ExternalDataProcessor/ExternalReport
 src/epf/<Имя>/
   Ext/ObjectModule.bsl                модуль объекта
-  Forms/<Форма>.xml                   описание формы
+  Forms/<Форма>.xml                   описание формы (FormType Managed/Ordinary)
   Forms/<Форма>/Ext/Form.xml          разметка управляемой формы
-  Forms/<Форма>/Ext/Form/Module.bsl   модуль формы
+  Forms/<Форма>/Ext/Form/Module.bsl   модуль управляемой формы
+  Forms/<Форма>/Ext/Form.bin          обычная форма: контейнер [form,module]
 ```
 
 ### Флаги
@@ -218,6 +219,15 @@ src/epf/<Имя>/
 - управляемые формы 4/49, 4/50, 4/59: реквизиты (примитивные и ссылочные через
   `--config`, табличные значения, `DynamicList`), команды, параметры, события,
   свойства заголовка формы, модули в CRLF (UTF-8 BOM у модуля объекта);
+- обычные формы (`FormType Ordinary`) в EPF и ERF: исходник
+  `Forms/<Имя>/Ext/Form.bin` — вложенный контейнер `[form,module]`
+  (раскладка и модуль обычной формы), записываемый в `<uuid>.0` как есть;
+  заголовок `<uuid>`, имена записей в `versions`, резолв
+  `DefaultForm`/`AuxiliaryForm` на обычные формы (как и на управляемые);
+- свойства дескриптора формы `IncludeHelpInContents`, `UsePurposes`
+  (`PlatformApplication`/`MobilePlatformApplication`) и `ExtendedPresentation`
+  для управляемых и обычных форм: разбираются из `Forms/<Имя>.xml` и
+  кодируются в заголовок формы по эталону платформы;
 - элементы форм из каталога платформы, включая `InputField`, поля ввода,
   выбора и документов, `Table` и вложенные `<Table>` по allowlist, кнопки,
   группы, страницы, таблицы, командные панели и дополнения;
@@ -228,8 +238,8 @@ src/epf/<Имя>/
 ### Ограничения
 
 - Неподдерживаемые конструкции завершают сборку понятной ошибкой, а не
-  игнорируются: обычные формы (`FormType Ordinary`), `Command` и
-  `StandardCommand` (платформа не считает их подчинёнными
+  игнорируются: `Command` и `StandardCommand` (платформа не считает их
+  подчинёнными
   `ExternalDataProcessor`/`ExternalReport`), вариант ERF с
   `Ext/MainDataCompositionSchema.xml`, неизвестные дочерние объекты,
   отвергнутые платформой свойства корня (`IncludeHelpInContents`,
@@ -237,6 +247,21 @@ src/epf/<Имя>/
   `UseStandardCommands`), неизвестные/непроверенные свойства реквизитов и
   табличных частей (включая `TabularSection.Use`), неизвестные типы
   реквизитов (поддержаны только `S`/`N`/`D`/`B` в вариантах из oracle-проб).
+- Обычная форма (`FormType Ordinary`) принимается только из
+  `Forms/<Имя>/Ext/Form.bin` — валидного вложенного контейнера с записями
+  ровно `form` и `module` в этом порядке; `Ext/Form.xml` и
+  `Ext/Form/Module.bsl` для обычной формы отвергаются (её модуль хранится
+  внутри `Form.bin`), отсутствие или повреждение `Form.bin` — ошибка.
+  `FormType` обязателен (`Managed` или `Ordinary`); отсутствующее или
+  неизвестное значение — ошибка fail-closed.
+- Свойства дескриптора формы разбираются строго: `IncludeHelpInContents` —
+  только `true`/`false`; `UsePurposes` — только `v8:Value` с
+  `xsi:type="app:ApplicationUsePurpose"` и значениями
+  `PlatformApplication`/`MobilePlatformApplication` (порядок и повторы
+  сохраняются), пустой список допустим; `ExtendedPresentation` — пусто или
+  локализованная строка `v8:item`/`v8:lang`/`v8:content`. Неизвестные
+  значения, типы и структуры, а также неизвестные свойства дескриптора —
+  ошибка fail-closed.
 - Для `Template` вида `SpreadsheetDocument` поддержано подмножество XML
   `Template.xml` (языки, колонки, строки/ячейки с простыми значениями и
   параметрами, форматы, шрифт `Absolute`/`StyleItem style:NormalTextFont`,

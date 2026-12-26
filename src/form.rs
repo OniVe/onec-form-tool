@@ -42,6 +42,40 @@ pub struct FormDescriptor {
     pub name: String,
     pub synonym: Vec<(String, String)>,
     pub comment: String,
+    pub form_type: FormType,
+    pub include_help_in_contents: bool,
+    pub use_purposes: Vec<UsePurpose>,
+    pub extended_presentation: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormType {
+    Managed,
+    Ordinary,
+}
+
+impl FormType {
+    fn code(self) -> &'static str {
+        match self {
+            FormType::Managed => "1",
+            FormType::Ordinary => "0",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsePurpose {
+    PlatformApplication,
+    MobilePlatformApplication,
+}
+
+impl UsePurpose {
+    fn code(self) -> &'static str {
+        match self {
+            UsePurpose::PlatformApplication => "1",
+            UsePurpose::MobilePlatformApplication => "2",
+        }
+    }
 }
 
 pub struct FormBuilt {
@@ -157,6 +191,69 @@ pub(crate) fn parse_lstr(el: Option<&XNode>) -> Vec<(String, String)> {
         out.push((lang, content));
     }
     out
+}
+
+/// Строгий разбор локализованной строки дескриптора: пустой элемент либо
+/// только `v8:item` из `v8:lang` и `v8:content`; прочие структуры — ошибка.
+pub(crate) fn parse_lstr_strict(el: &XNode, what: &str) -> Result<Vec<(String, String)>, String> {
+    if el.children.is_empty() {
+        if !el.deep_text_trim().is_empty() {
+            return Err(format!(
+                "{what}: ожидалась локализованная строка (v8:item/v8:lang/v8:content)"
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    if !el.text.trim().is_empty() {
+        return Err(format!("{what}: неожиданный текст вне v8:item"));
+    }
+    let mut out = Vec::new();
+    for item in &el.children {
+        if item.local != "item" {
+            return Err(format!(
+                "{what}: элемент <{}> не поддержан (ожидался v8:item)",
+                item.local
+            ));
+        }
+        if !item.text.trim().is_empty() {
+            return Err(format!("{what}: неожиданный текст в v8:item"));
+        }
+        let mut lang: Option<String> = None;
+        let mut content: Option<String> = None;
+        for c in &item.children {
+            match c.local.as_str() {
+                "lang" => {
+                    if lang.is_some() {
+                        return Err(format!("{what}: v8:item: повторный v8:lang"));
+                    }
+                    if !c.children.is_empty() {
+                        return Err(format!("{what}: v8:lang содержит вложенные элементы"));
+                    }
+                    let v = c.deep_text_trim();
+                    if v.is_empty() {
+                        return Err(format!("{what}: v8:item: пустой v8:lang"));
+                    }
+                    lang = Some(v);
+                }
+                "content" => {
+                    if content.is_some() {
+                        return Err(format!("{what}: v8:item: повторный v8:content"));
+                    }
+                    if !c.children.is_empty() {
+                        return Err(format!("{what}: v8:content содержит вложенные элементы"));
+                    }
+                    content = Some(xml_text_clean(&c.deep_text()));
+                }
+                other => {
+                    return Err(format!("{what}: v8:item: элемент <{other}> не поддержан"));
+                }
+            }
+        }
+        let lang = lang.ok_or_else(|| format!("{what}: v8:item: нет v8:lang"))?;
+        let content = content.ok_or_else(|| format!("{what}: v8:item: нет v8:content"))?;
+        out.push((lang, content));
+    }
+    Ok(out)
 }
 
 /// Локализованная строка в метаданных: `{count,"lang","text",...}`.
@@ -604,8 +701,7 @@ pub fn build_form(
         }
     }
 
-    let header = build_form_header(desc, owner_type_id, layout_codec, profile);
-    let _ = owner_type_id;
+    let header = build_form_header(desc, layout_codec, profile);
     Ok(FormBuilt {
         header,
         form0,
@@ -615,6 +711,16 @@ pub fn build_form(
         metadata_refs: b.metadata_refs.borrow_mut().split_off(0),
         type_refs: b.type_refs.borrow_mut().split_off(0),
     })
+}
+
+/// Заголовок формы по одному дескриптору (для обычных форм, где раскладка
+/// хранится в `Ext/Form.bin` и `build_form` не вызывается).
+pub fn build_form_descriptor_header(
+    profile: &PlatformProfile,
+    desc: &FormDescriptor,
+) -> Result<Node, String> {
+    let layout_codec = profile.validate()?;
+    Ok(build_form_header(desc, layout_codec, profile))
 }
 
 fn build_form0(
@@ -767,7 +873,6 @@ fn mark_extension_pair(outer: &mut Node, nested: &mut Node) {
 
 fn build_form_header(
     desc: &FormDescriptor,
-    _owner_type_id: &str,
     layout_codec: FormLayoutCodec,
     profile: &PlatformProfile,
 ) -> Node {
@@ -805,24 +910,24 @@ fn build_form_header(
         obj.push(Node::atom("3"));
     }
     let obj_header = Node::List(obj);
+    let mut purposes = vec![Node::atom(desc.use_purposes.len().to_string())];
+    for purpose in &desc.use_purposes {
+        purposes.push(Node::List(vec![
+            Node::string("#"),
+            Node::atom("1708fdaa-cbce-4289-b373-07a5a74bee91"),
+            Node::atom(purpose.code()),
+        ]));
+    }
     let mut class_body = vec![
         Node::atom(header_version.to_string()),
         obj_header,
-        Node::atom("0"),
-        Node::atom("1"),
-        Node::List(vec![
-            Node::atom("2"),
-            Node::List(vec![
-                Node::string("#"),
-                Node::atom("1708fdaa-cbce-4289-b373-07a5a74bee91"),
-                Node::atom("1"),
-            ]),
-            Node::List(vec![
-                Node::string("#"),
-                Node::atom("1708fdaa-cbce-4289-b373-07a5a74bee91"),
-                Node::atom("2"),
-            ]),
-        ]),
+        Node::atom(if desc.include_help_in_contents {
+            "1"
+        } else {
+            "0"
+        }),
+        Node::atom(desc.form_type.code()),
+        Node::List(purposes),
     ];
     if v15 {
         class_body.push(Node::atom("0"));
@@ -833,7 +938,7 @@ fn build_form_header(
     let inner = Node::List(vec![
         Node::atom("0"),
         Node::List(class_body),
-        Node::List(vec![Node::atom("0")]),
+        lstr_meta(&desc.extended_presentation),
     ]);
     Node::List(vec![
         Node::atom("1"),
